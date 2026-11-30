@@ -1,0 +1,200 @@
+# Per-Environment Deployment Plan — DEV / STAGING / PROD
+
+Supersedes the shared-hub model in [`multi-cluster-onboarding-plan.md`](multi-cluster-onboarding-plan.md).
+Source estate: `eastus2.md` (IcePanel export).
+
+## Locked decisions
+
+| # | Decision |
+|---|---|
+| D1 | **One independent Argus per env.** No shared hub, no telemetry crossing env boundaries. Prod holds gov data + live PII. |
+| D2 | Argus runs **inside each env's existing AKS**, namespace `argus-system`, beside app namespaces. |
+| D3 | Single AKS per env in scope. Private prod spoke `DHSAZ-KUB-ATP` **out of scope** → no hub/agent mode. |
+| D4 | Argus **replaces Splunk** (in-cluster `splunk` OTel collectors). |
+| D5 | **No LLM** (AIOps NL-query / summaries off). |
+| D6 | IaC: **Terraform** (new repo/state) for Azure resources; **helmfile** for in-cluster. |
+| D7 | Compliance regime unconfirmed → design for strictest (CJIS + HIPAA + IRS 1075 class controls). |
+| D8 | Encryption at rest: **platform-managed keys now**, CMK later (no design blocker). |
+| D9 | Access: **named users only**, very few per env, via Okta app assignment. |
+| D10 | Alerts → **Microsoft Teams + email**, per-env destinations. |
+| D11 | In scope too: non-AKS compute (Container Apps, App Service, Functions) + Azure PaaS logs/metrics. |
+| D12 | ClickHouse node pool: **dedicated (tainted) in PROD**; shared nodes + guardrails in DEV/STAGING. |
+| D13 | Rollout order: **DEV → STAGING → PROD**. |
+
+## Target architecture (per env, identical shape)
+
+```
+            ┌──────────────────────── env AKS (private) ─────────────────────────┐
+ app pods ──┤ OTLP ─► argus-node-collector (DS) ─► argus-gateway-collector       │
+ Beyla eBPF─┤                                       │ k8sattributes             │
+ filelog   ─┤                                       │ redaction (ALL signals)   │
+ k8s events─┤                                       │ env stamp                 │
+            │                                       ▼                           │
+            │                     ClickHouse HA (hot: Premium SSD PVC)          │
+            │                       │ cold: Azure Blob (workload identity)      │
+            │                       ▼                                           │
+            │                     SigNoz ◄── oauth2-proxy ◄── Keycloak ◄── Okta │
+            │                       │ alerts → Teams / email                    │
+            └───────────────────────┼───────────────────────────────────────────┘
+  ILB + private DNS (OTLP 4317/4318, TLS + token) ◄── Container Apps / App Service / Functions (VNet-integrated)
+  Event Hub (private endpoint) ◄── diagnostic settings: Postgres, Redis, AppGW WAF, KV, ACS
+  Azure Monitor API ◄── azure_monitor receiver (Monitoring Reader, workload identity)
+```
+
+Nothing leaves the env. Each env: own Key Vault, storage account, Event Hub, identities, Okta app.
+
+## Retention
+
+| Signal | DEV | STAGING | PROD |
+|---|---|---|---|
+| Logs | 7d | 14d | 30d hot → 90d total (Blob cold) |
+| Traces | 3d | 7d | 7d hot → 30d total |
+| Metrics raw | 7d | 14d | 15d |
+| Metrics 1h rollup | 30d | 90d | 13 months |
+
+Audit/security logs (k8s audit, Entra/Okta sign-ins, KV access, **Argus access log**) do **not** go to Argus — Log Analytics, ≥1y.
+
+## Gaps vs. current repo (verified)
+
+| Gap | Where |
+|---|---|
+| Hardcoded secrets (`clickhouse.password: argus123`, `secrets.*`) | `charts/argus/values.yaml` |
+| Tenant users with plaintext passwords | `deploy/tenancy/tenant-policies.sql` |
+| Metrics pipeline skips `transform/redaction` | `charts/argus/templates/otel.yaml` (gateway metrics pipeline) |
+| LLM always deployed | `charts/argus/templates/llm.yaml` |
+| Cold tier = SeaweedFS, 2Gi PVCs, `latest` images | `templates/storage.yaml`, `templates/clickhouse.yaml`, `values.yaml` |
+| Ingress class hardcoded `traefik` (envs use `traefik-dev` / `traefik-prod`) | `values.yaml` `ingress.className` |
+| SigNoz UI not behind SSO (port-forward + admin password) | `templates/sso.yaml`, `templates/ingress.yaml` |
+| Mock IdP (HS256 shared secret) | `deploy/sso/idp_mock.py` |
+| Paging → ServiceNow mock only; Alertmanager disabled | `templates/paging.yaml`, `deploy/helm/values/kube-prometheus-stack-values.yaml.gotmpl` |
+| No `deployment.environment` / `k8s.cluster.name` stamping | `templates/otel.yaml` |
+| No k8s events receiver | `templates/otel.yaml` |
+| Node collector mounts `/var/lib/docker/containers` (AKS = containerd; `/var/log/pods` is enough) | `templates/otel.yaml` |
+| No NetworkPolicy, no backups, no TLS on in-cluster OTLP/ClickHouse | — |
+| No Azure IaC | — |
+
+---
+
+## Phase 0 — Chart hardening (no cluster needed)
+
+**Goal:** chart is safe to put on a real cluster.
+
+- Secrets: remove defaults from `values.yaml`; read from Key Vault via Secrets Store CSI (`SecretProviderClass` per secret). `helm template` fails if a required secret ref is missing.
+- Tenancy: drop the demo tenant users; single-env cluster → only `admin` + `readonly` ClickHouse users, passwords from KV, `sha256_password`.
+- Redaction on **all three** pipelines (traces, logs, metrics attributes). Add patterns relevant to DHS data (DOB, MRN/case IDs, email, phone) — list to confirm with data owners.
+- Toggles: `llm.enabled: false` (default), `rum.enabled`, `paging.servicenow.enabled`, `storage.s3Enabled`.
+- `environment` + `cluster.name` values → `resource` processor stamps `deployment.environment`, `k8s.cluster.name`.
+- `k8sobjects` receiver (events) in gateway.
+- Pin `clickhouse-keeper` + `seaweedfs` tags; drop docker hostPath.
+- `ingress.className` + `ingress.host` per env.
+
+**Test:** `helm lint`; `helm template` with dev values → no `argus123`, no `llm` Deployment, redaction processor present in all pipelines (grep); `scripts/test-redaction*.sh` extended with metrics + new patterns.
+
+## Phase 1 — Azure storage in chart
+
+Implements §22 Phase 1 of [`azure/deploy-to-azure.md`](azure/deploy-to-azure.md):
+
+- StorageClass `argus-premium` (Premium_ZRS, Retain, expandable).
+- ClickHouse `azure_cold` disk (`azure_blob_storage`, workload identity); keep policy name `tiered_hot_cold`.
+- ServiceAccount `clickhouse` with `azure.workload.identity/client-id`.
+- PVC sizes + retention TTLs from values (table above), per env.
+- `values-azure-{dev,staging,prod}.yaml` + helmfile `environments:`.
+
+**Test:** `helm template` per env renders `azure_cold`, no SeaweedFS; TTLs in rendered SQL match the table.
+
+## Phase 2 — Resource guardrails (shared nodes)
+
+- ClickHouse/Keeper: requests = limits (Guaranteed QoS), `max_server_memory_usage_to_ram_ratio`, `max_memory_usage` per query.
+- `PriorityClass` for gateway + ClickHouse.
+- Pod anti-affinity (hostname + zone) for ClickHouse replicas and Keeper.
+- PodDisruptionBudgets.
+- `nodeSelector`/`tolerations` values, empty in DEV/STAGING, set in PROD (dedicated pool).
+- Gateway `memory_limiter` sized to limits; `sending_queue` + `file_storage` persistent queue.
+
+## Phase 3 — Access (Okta → SigNoz)
+
+Assume Okta = SAML only until confirmed.
+
+- Keycloak (per env, in `argus-system`, own Postgres or KV-backed DB) as SAML SP to Okta, OIDC IdP to Argus.
+- oauth2-proxy in front of SigNoz + SSO gateway; ingress routes all UI through it. Remove port-forward-only access.
+- Okta: one app per env, **direct user assignment**, MFA required.
+- SigNoz roles: map to Keycloak groups (Admin = platform team, Viewer = rest).
+- Replace `idp_mock` / HS256 with OIDC JWKS (RS256) validation in `sso_gateway.py`.
+- Access log (oauth2-proxy + SigNoz audit) → Log Analytics.
+- If Okta supports OIDC: drop Keycloak, Okta → oauth2-proxy directly.
+
+**Test:** unassigned Okta user → denied; assigned Viewer → read-only; no route reaches SigNoz without auth (curl ingress without cookie → 302/401).
+
+## Phase 4 — Alerting → Teams + email
+
+- SigNoz notification channels per env: MS Teams (incoming webhook / Workflows URL) + email (SMTP relay). Verify both channel types on pinned SigNoz `v0.145.0`.
+- `deploy/alerting/apply-rules.sh`: channel config from env-specific values; drop ServiceNow mock from default deploy.
+- Baseline rule pack replacing Splunk alerts: pod crashloop, node pressure, PVC > 70%, ingress 5xx rate, DB connection errors, Argus self-health (gateway drops, ClickHouse disk, TTL move failures).
+- Severity routing: PROD critical → Teams + email; DEV → Teams only.
+
+**Test:** fire synthetic alert per env → lands in that env's Teams channel/email only.
+
+## Phase 5 — Terraform (new repo / folder `infra/terraform`)
+
+Per env workspace/stack (`envs/dev`, `envs/staging`, `envs/prod`), shared modules:
+
+| Module | Creates |
+|---|---|
+| `state-bootstrap` | Storage account + container for TF state (per env, private) |
+| `argus-identity` | UAMIs (ClickHouse blob, azure_monitor receiver, KV CSI) + federated creds to AKS OIDC issuer |
+| `argus-storage` | Storage account (ZRS, TLS1.2, no public, soft delete), cold + backup containers, private endpoints |
+| `argus-keyvault` | KV (RBAC, purge protection, private endpoint), generated secrets |
+| `argus-eventhub` | Namespace + hub, private endpoint, consumer group |
+| `argus-diagnostics` | Diagnostic settings on Postgres, Redis, AppGW WAF, KV, ACS → Event Hub |
+| `argus-network` | Private DNS record for OTLP ILB, NSG rules (ILB 4317/4318 from VNet-integrated subnets only) |
+| `argus-nodepool` | Optional tainted node pool (PROD only) |
+| `argus-audit` | Log Analytics workspace (≥1y) for access/audit logs |
+
+Prereq: AKS has `--enable-oidc-issuer --enable-workload-identity` + Secrets Store CSI addon (check per cluster).
+
+## Phase 6 — Non-AKS + PaaS ingestion
+
+- Gateway exposed on **internal LB** (TLS + bearer token, `bearertokenauth`), private DNS name.
+- Container Apps / App Service / Functions: OTel SDK or exporter env vars → ILB endpoint. Onboard one app per type first.
+- `azureeventhubreceiver` (workload identity) → logs pipeline (with redaction).
+- `azure_monitor` receiver → metrics pipeline. Monitoring Reader scoped to the env's RG(s) only.
+
+**Test:** one trace from a Container App visible in SigNoz; one Postgres log line from Event Hub visible; unauthenticated OTLP to ILB rejected.
+
+## Phase 7 — Security & resilience
+
+- NetworkPolicy: default-deny in `argus-system`; allow OTLP into gateway only from cluster + ILB; ClickHouse only from gateway/SigNoz.
+- TLS on in-cluster OTLP and ClickHouse native port.
+- ClickHouse `BACKUP … TO AzureBlobStorage` CronJob → backup container; restore drill runbook.
+- Defender for Containers (if not on).
+- CI: `helm lint`, `helm template` per env, redaction suites, `terraform validate/plan`.
+
+## Phase 8 — Rollout per env (DEV → STAGING → PROD)
+
+1. `terraform apply` env stack.
+2. Import pinned images to env ACR (`deploy/images.txt`).
+3. `./deploy.sh --context <env-aks> --env <env>` (new `--env` flag selects helmfile environment).
+4. Verify: pods healthy, data landing, tiering, auth, alerts (phase tests).
+5. **Parallel run with Splunk ≥ 2 weeks**: compare log volume per namespace, alert parity.
+6. Remove `splunk` namespace + Splunk HEC/SignalFx egress.
+7. PROD only: change window, dedicated node pool first, watch gateway memory + ClickHouse disk for 1h.
+
+## Phase 9 — Docs cleanup
+
+- Mark `multi-cluster-onboarding-plan.md` superseded; rewrite README "Multi-Cluster Topology".
+- Remove stale README security warning (issue #2 closed) or replace with current posture.
+- ADRs: per-env isolation, Keycloak SAML bridge, Event Hub PaaS ingestion, Splunk replacement.
+- Runbooks: onboarding a non-AKS app, granting a user access, restore drill.
+
+---
+
+## Unresolved questions
+
+1. Okta OIDC supported? (pending — decides Keycloak yes/no)
+2. Event Hub private endpoint allowed per env? (pending)
+3. SMTP relay host for email alerts?
+4. Teams channel per env — owner/webhook creator?
+5. Extra PII patterns: DHS ID formats (case #, MRN, client ID)?
+6. AKS: OIDC issuer, workload identity, CSI addon already on?
+7. Who owns Okta app assignment per env?
+8. Splunk saved searches/dashboards to port — list?
