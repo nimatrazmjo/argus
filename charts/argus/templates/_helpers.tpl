@@ -98,3 +98,63 @@ spec:
     - name: tmp
       emptyDir: {}
 {{- end }}
+
+{{/*
+Pod scheduling for stateful / critical Argus pods: (list $ "<app.kubernetes.io/name>").
+(list $ "<name>" false) skips the data node pool.
+Spreads replicas across nodes (hard or soft) and zones (soft), pins to the data
+node pool when configured, sets the non-preempting PriorityClass.
+*/}}
+{{- define "argus.dataScheduling" -}}
+{{- $ := index . 0 -}}
+{{- $name := index . 1 -}}
+{{- $s := $.Values.scheduling -}}
+{{- $data := or (lt (len .) 3) (index . 2) -}}
+{{- if $s.priorityClass.create }}
+priorityClassName: {{ $s.priorityClass.name }}
+{{- end }}
+{{- if $data }}
+{{- with $s.data.nodeSelector }}
+nodeSelector:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- with $s.data.tolerations }}
+tolerations:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- end }}
+affinity:
+  podAntiAffinity:
+    {{- if eq $s.antiAffinity "required" }}
+    requiredDuringSchedulingIgnoredDuringExecution:
+      - topologyKey: kubernetes.io/hostname
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: {{ $name }}
+    {{- else }}
+    preferredDuringSchedulingIgnoredDuringExecution:
+      - weight: 100
+        podAffinityTerm:
+          topologyKey: kubernetes.io/hostname
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: {{ $name }}
+    {{- end }}
+topologySpreadConstraints:
+  - maxSkew: 1
+    topologyKey: topology.kubernetes.io/zone
+    whenUnsatisfiable: ScheduleAnyway
+    labelSelector:
+      matchLabels:
+        app.kubernetes.io/name: {{ $name }}
+{{- end }}
+
+{{/* GOMEMLIMIT = 80% of a k8s memory limit ("512Mi", "2Gi") -> "<n>MiB". */}}
+{{- define "argus.goMemLimit" -}}
+{{- $m := toString . -}}
+{{- $mi := 0 -}}
+{{- if hasSuffix "Gi" $m }}{{ $mi = mul (trimSuffix "Gi" $m | int) 1024 }}
+{{- else if hasSuffix "Mi" $m }}{{ $mi = trimSuffix "Mi" $m | int }}
+{{- else }}{{ fail (printf "memory limit %q must end in Mi or Gi" $m) }}{{ end -}}
+{{- div (mul $mi 80) 100 }}MiB
+{{- end }}

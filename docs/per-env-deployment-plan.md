@@ -102,14 +102,18 @@ Audit/security logs (k8s audit, Entra/Okta sign-ins, KV access, **Argus access l
 
 **Test:** `scripts/test-chart-render.sh` (85 checks); `scripts/test-retention-render.sh` (real ClickHouse + SigNoz migrator: tables exist, TTLs, idempotent, cold move + delete).
 
-## Phase 2 — Resource guardrails (shared nodes)
+## Phase 2 — Resource guardrails (shared nodes) ✅
 
-- ClickHouse/Keeper: requests = limits (Guaranteed QoS), `max_server_memory_usage_to_ram_ratio`, `max_memory_usage` per query.
-- `PriorityClass` for gateway + ClickHouse.
-- Pod anti-affinity (hostname + zone) for ClickHouse replicas and Keeper.
-- PodDisruptionBudgets.
-- `nodeSelector`/`tolerations` values, empty in DEV/STAGING, set in PROD (dedicated pool).
-- Gateway `memory_limiter` sized to limits; `sending_queue` + `file_storage` persistent queue.
+- Prod: ClickHouse 2 replicas (1 shard, ReplicatedMergeTree) Guaranteed 4 CPU / 16Gi (`ARGUS_CH_CPU` / `ARGUS_CH_MEMORY`), Keeper 3 × 1 CPU / 2Gi Guaranteed. Dev/staging: 1 + 1, burstable.
+- `cluster` alias lists all replicas with `internal_replication` (Distributed writes land once). Per-query cap `max_memory_usage` (prod 4 GiB); mark cache 1 GiB prod.
+- PriorityClass `argus-critical` (100000, `preemptionPolicy: Never` — never evicts app pods) on ClickHouse, Keeper, gateway.
+- Anti-affinity on hostname (prod required, else preferred) + soft zone spread. PDBs: operator-managed (`pdbMaxUnavailable: 1`) for CH/Keeper; gateway PDB when replicas > 1.
+- Optional data pool: `ARGUS_DATA_NODEPOOL` (nodeSelector `kubernetes.azure.com/agentpool`) + `ARGUS_DATA_TAINT` — ClickHouse/Keeper only.
+- Gateway: dev 1 / staging+prod 2 replicas, `memory_limiter` 80/20 % of limit, GOMEMLIMIT 80 % of limit; StatefulSet + PVC `file_storage` queue (prod 20Gi) with unbounded retry so SigNoz outages don't drop data.
+
+**Test:** `scripts/test-chart-render.sh` (99 checks); `scripts/test-ha-render.sh` (2 replicas + keeper in docker: replicated schema, single write per Distributed insert, replica outage catch-up, retention ON CLUSTER identical). Gateway config passes `otelcol validate`.
+
+**Needs:** prod ≥ 3 nodes (keeper hard anti-affinity) with ≥ 4 CPU / 16Gi free each for ClickHouse.
 
 ## Phase 3 — Access (Okta → SigNoz)
 

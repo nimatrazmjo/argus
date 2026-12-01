@@ -21,6 +21,19 @@ clickhouse:
     enabled: true
   # TTL the OTel clickhouse exporter applies to tables it creates.
   exporterTtl: 72h
+  # Replicas of the single shard (ReplicatedMergeTree via SigNoz migrator).
+  replicas: 1
+  resources:
+    requests: {cpu: 250m, memory: 512Mi}
+    limits: {cpu: "2", memory: 2560Mi}
+  # Per-query memory cap (default profile); 0 = ClickHouse default.
+  maxQueryMemoryBytes: 0
+  markCacheBytes: 134217728
+  keeper:
+    replicas: 1          # odd: 1 or 3
+    resources:
+      requests: {cpu: 50m, memory: 128Mi}
+      limits: {cpu: 300m, memory: 384Mi}
 
 signoz:
   image: signoz/signoz:v0.145.0
@@ -92,6 +105,17 @@ storage:
   keeperDisk: 1Gi
   pyroscopeDisk: 1Gi
 
+# Placement of ClickHouse / Keeper (data) and the OTel gateway on shared nodes.
+scheduling:
+  antiAffinity: preferred   # hostname spread: preferred | required (needs >= replicas nodes)
+  priorityClass:
+    create: false
+    name: argus-critical
+    value: 100000           # preemptionPolicy Never: never evicts app pods
+  data:                     # ClickHouse + Keeper only
+    nodeSelector: {}        # e.g. {kubernetes.azure.com/agentpool: argusdata}
+    tolerations: []
+
 # Retention applied to SigNoz tables by the argus-retention CronJob (+ a Job per
 # release). Git is the source of truth: UI changes are reverted on next run.
 # days = delete after; coldAfterDays = move to cold volume (0 = never).
@@ -112,6 +136,16 @@ otel:
   autoinstrumentPythonImage: ghcr.io/open-telemetry/opentelemetry-operator/autoinstrumentation-python:0.65b0
   autoinstrumentNodejsImage: ghcr.io/open-telemetry/opentelemetry-operator/autoinstrumentation-nodejs:0.78.0
   autoinstrumentJavaImage: ghcr.io/open-telemetry/opentelemetry-operator/autoinstrumentation-java:2
+  gateway:
+    replicas: 1
+    resources:
+      requests: {cpu: 50m, memory: 128Mi}
+      limits: {cpu: 500m, memory: 512Mi}
+    # On-disk export queue (StatefulSet + PVC) so a SigNoz collector outage or
+    # gateway restart does not drop buffered telemetry.
+    persistentQueue:
+      enabled: false
+      size: 2Gi
   # Second copy of all signals into default.otel_* (read by LLM / tenancy /
   # correlation / test scripts). SigNoz tables are the primary store.
   rawClickhouseExport:

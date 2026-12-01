@@ -20,6 +20,9 @@ Optional:
   ARGUS_CH_DISK_SIZE       hot PVC per replica; default dev 64Gi, staging 128Gi, prod 512Gi
   ARGUS_DISK_SKU           default Premium_ZRS (Premium_LRS if node pool not zonal)
   ARGUS_INGRESS_CLASS      default: traefik-dev (dev), traefik-prod (prod); required for staging
+  ARGUS_CH_CPU / ARGUS_CH_MEMORY   ClickHouse per replica; prod default 4 / 16Gi (requests = limits)
+  ARGUS_DATA_NODEPOOL      pin ClickHouse + Keeper to this AKS agent pool (nodeSelector)
+  ARGUS_DATA_TAINT         toleration for that pool, "key=value:Effect"
 */ -}}
 {{- $env := .Environment.Name -}}
 {{- $defaultClass := dict "dev" "traefik-dev" "prod" "traefik-prod" -}}
@@ -31,6 +34,52 @@ clickhouse:
   {{- range (env "ARGUS_CH_ALLOWED_CIDRS" | default "::/0" | splitList ",") }}
     - {{ trim . | quote }}
   {{- end }}
+  {{- $z := index (dict
+    "dev"     (dict "r" 1 "cpu" "500m" "mem" "2Gi"  "lcpu" "2" "lmem" "4Gi" "q" 1073741824 "k" 1)
+    "staging" (dict "r" 1 "cpu" "1"    "mem" "4Gi"  "lcpu" "2" "lmem" "8Gi" "q" 2147483648 "k" 1)
+    "prod"    (dict "r" 2 "cpu" "4"    "mem" "16Gi" "lcpu" "4" "lmem" "16Gi" "q" 4294967296 "k" 3)) $env }}
+  {{- $cpu := env "ARGUS_CH_CPU" }}
+  {{- $mem := env "ARGUS_CH_MEMORY" }}
+  replicas: {{ index $z "r" }}
+  resources:
+    requests: {cpu: {{ $cpu | default (index $z "cpu") | quote }}, memory: {{ $mem | default (index $z "mem") }}}
+    limits:   {cpu: {{ $cpu | default (index $z "lcpu") | quote }}, memory: {{ $mem | default (index $z "lmem") }}}
+  maxQueryMemoryBytes: {{ index $z "q" }}
+  markCacheBytes: {{ ternary 1073741824 268435456 (eq $env "prod") }}
+  keeper:
+    replicas: {{ index $z "k" }}
+    resources:
+      {{- if eq $env "prod" }}
+      requests: {cpu: "1", memory: 2Gi}
+      limits:   {cpu: "1", memory: 2Gi}
+      {{- else }}
+      requests: {cpu: 100m, memory: 256Mi}
+      limits:   {cpu: 500m, memory: 1Gi}
+      {{- end }}
+scheduling:
+  antiAffinity: {{ ternary "required" "preferred" (eq $env "prod") }}
+  priorityClass:
+    create: true
+    name: argus-critical
+  data:
+    {{- with env "ARGUS_DATA_NODEPOOL" }}
+    nodeSelector:
+      kubernetes.azure.com/agentpool: {{ . | quote }}
+    {{- else }}
+    nodeSelector: {}
+    {{- end }}
+    {{- if not (env "ARGUS_DATA_TAINT") }}
+    tolerations: []
+    {{- end }}
+    {{- with env "ARGUS_DATA_TAINT" }}
+    {{- $kv := splitList ":" . }}
+    {{- $kvp := splitList "=" (index $kv 0) }}
+    tolerations:
+      - key: {{ index $kvp 0 | quote }}
+        operator: Equal
+        value: {{ index $kvp 1 | quote }}
+        effect: {{ index $kv 1 | quote }}
+    {{- end }}
 secrets:
   mode: keyvault
   keyvault:
@@ -64,6 +113,14 @@ correlation:
 otel:
   rawClickhouseExport:
     enabled: false
+  gateway:
+    replicas: {{ ternary 1 2 (eq $env "dev") }}
+    resources:
+      requests: {cpu: 250m, memory: 512Mi}
+      limits:   {cpu: "1", memory: {{ ternary "2Gi" "1Gi" (eq $env "prod") }}}
+    persistentQueue:
+      enabled: true
+      size: {{ ternary "20Gi" "5Gi" (eq $env "prod") }}
 {{- /* per-env defaults; retention = docs/per-env-deployment-plan.md */}}
 {{- $p := dict
   "dev"     (dict "cold" "none"  "disk" "64Gi"  "logs" (list 7 0)  "traces" (list 3 0)  "metrics" (list 7 0)  "rollup" (list 30 0))

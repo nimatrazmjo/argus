@@ -1,0 +1,16 @@
+{{- with .Values.scheduling.priorityClass }}
+{{- if .create }}
+# Cluster-scoped. Schedules Argus data/ingest pods ahead of pending pods but
+# never preempts (evicts) running application pods on shared nodes.
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: {{ .name }}
+  labels:
+    app.kubernetes.io/part-of: argus
+value: {{ .value | int }}
+preemptionPolicy: Never
+globalDefault: false
+description: "Argus ClickHouse / Keeper / OTel gateway"
+{{- end }}
+{{- end }}

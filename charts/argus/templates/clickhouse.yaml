@@ -1,4 +1,11 @@
 {{- $cold := .Values.storage.cold.type }}
+{{- $kr := int .Values.clickhouse.keeper.replicas }}
+{{- if or (lt $kr 1) (eq (mod $kr 2) 0) }}
+{{- fail "clickhouse.keeper.replicas must be odd (1, 3, 5)" }}
+{{- end }}
+{{- if lt (int .Values.clickhouse.replicas) 1 }}
+{{- fail "clickhouse.replicas must be >= 1" }}
+{{- end }}
 {{- if not (has $cold (list "seaweedfs" "azure" "none")) }}
 {{- fail (printf "storage.cold.type must be seaweedfs|azure|none, got %q" $cold) }}
 {{- end }}
@@ -30,25 +37,25 @@ spec:
     clusters:
       - name: "keeper-cluster"
         layout:
-          replicasCount: 1
+          replicasCount: {{ .Values.clickhouse.keeper.replicas }}
+        pdbMaxUnavailable: 1
         templates:
           podTemplate: keeper-template
           dataVolumeClaimTemplate: keeper-storage
   templates:
     podTemplates:
       - name: keeper-template
+        metadata:
+          labels:
+            app.kubernetes.io/name: argus-keeper
         spec:
+          {{- include "argus.dataScheduling" (list $ "argus-keeper") | trim | nindent 10 }}
           containers:
             - name: clickhouse-keeper
               image: {{ include "argus.image" (list $ .Values.clickhouse.keeperImage) }}
               imagePullPolicy: IfNotPresent
               resources:
-                requests:
-                  cpu: 50m
-                  memory: 128Mi
-                limits:
-                  cpu: 300m
-                  memory: 384Mi
+                {{- toYaml .Values.clickhouse.keeper.resources | nindent 16 }}
               startupProbe:
                 exec:
                   command: ['/bin/sh', '-c', 'echo ruok | nc 127.0.0.1 2181 | grep imok']
@@ -96,8 +103,10 @@ spec:
   configuration:
     zookeeper:
       nodes:
-        - host: chk-argus-keeper-keeper-cluster-0-0
+        {{- range $i := until (int .Values.clickhouse.keeper.replicas) }}
+        - host: chk-argus-keeper-keeper-cluster-0-{{ $i }}
           port: 2181
+        {{- end }}
     users:
       default/password/valueFrom:
         secretKeyRef:
@@ -123,6 +132,9 @@ spec:
       readonly/readonly: "1"
       readonly/max_execution_time: "60"
       readonly/max_memory_usage: "4000000000"
+      {{- end }}
+      {{- with .Values.clickhouse.maxQueryMemoryBytes }}
+      default/max_memory_usage: {{ . | int64 | quote }}
       {{- end }}
     files:
       "{users}/json.xml": |
@@ -205,7 +217,7 @@ spec:
             <level>warning</level>
           </logger>
           <max_server_memory_usage_to_ram_ratio>0.85</max_server_memory_usage_to_ram_ratio>
-          <mark_cache_size>134217728</mark_cache_size>
+          <mark_cache_size>{{ .Values.clickhouse.markCacheBytes | int64 }}</mark_cache_size>
           <uncompressed_cache_size>67108864</uncompressed_cache_size>
           <background_move_pool_size>1</background_move_pool_size>
           <query_log remove="1"/>
@@ -230,12 +242,16 @@ spec:
           <remote_servers>
             <cluster>
               <shard>
+                <!-- Replicated tables: Distributed writes go to one replica -->
+                <internal_replication>true</internal_replication>
+                {{- range $i := until (int .Values.clickhouse.replicas) }}
                 <replica>
-                  <host>chi-argus-clickhouse-argus-cluster-0-0</host>
+                  <host>chi-argus-clickhouse-argus-cluster-0-{{ $i }}</host>
                   <port>9000</port>
                   <user>default</user>
                   <password from_env="CLICKHOUSE_PASSWORD"/>
                 </replica>
+                {{- end }}
               </shard>
             </cluster>
           </remote_servers>
@@ -244,7 +260,8 @@ spec:
       - name: "argus-cluster"
         layout:
           shardsCount: 1
-          replicasCount: 1
+          replicasCount: {{ .Values.clickhouse.replicas }}
+        pdbMaxUnavailable: 1
   templates:
     # In-cluster only (never LoadBalancer): allowedNetworks may be ::/0 = all pods.
     serviceTemplates:
@@ -259,15 +276,17 @@ spec:
               port: 9000
     podTemplates:
       - name: clickhouse-template
-        {{- if eq $cold "azure" }}
         metadata:
           labels:
+            app.kubernetes.io/name: argus-clickhouse
+            {{- if eq $cold "azure" }}
             azure.workload.identity/use: "true"
-        {{- end }}
+            {{- end }}
         spec:
           {{- if eq $cold "azure" }}
           serviceAccountName: clickhouse
           {{- end }}
+          {{- include "argus.dataScheduling" (list $ "argus-clickhouse") | trim | nindent 10 }}
           containers:
             - name: clickhouse
               image: {{ include "argus.image" (list $ .Values.clickhouse.serverImage) }}
@@ -279,12 +298,7 @@ spec:
                       name: argus-clickhouse-secret
                       key: CLICKHOUSE_PASSWORD
               resources:
-                requests:
-                  cpu: 250m
-                  memory: 512Mi
-                limits:
-                  cpu: "2"
-                  memory: 2560Mi
+                {{- toYaml .Values.clickhouse.resources | nindent 16 }}
               livenessProbe:
                 httpGet:
                   path: /ping

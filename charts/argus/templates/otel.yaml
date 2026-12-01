@@ -93,21 +93,40 @@ metadata:
   name: argus-gateway
   namespace: {{ .Release.Namespace }}
 spec:
-  mode: deployment
-  replicas: 1
+{{- $gw := .Values.otel.gateway }}
+  mode: {{ ternary "statefulset" "deployment" $gw.persistentQueue.enabled }}
+  replicas: {{ $gw.replicas }}
   serviceAccount: argus-collector
   image: {{ include "argus.image" (list $ .Values.otel.collectorImage) }}
   imagePullPolicy: IfNotPresent
   resources:
-    requests:
-      cpu: 50m
-      memory: 128Mi
-    limits:
-      cpu: 500m
-      memory: 512Mi
+    {{- toYaml $gw.resources | nindent 4 }}
+  {{- include "argus.dataScheduling" (list $ "argus-gateway-collector" false) | trim | nindent 2 }}
+  {{- if gt (int $gw.replicas) 1 }}
+  podDisruptionBudget:
+    maxUnavailable: 1
+  {{- end }}
+  {{- if $gw.persistentQueue.enabled }}
+  podSecurityContext:
+    fsGroup: 10001
+  volumeClaimTemplates:
+    - metadata:
+        name: queue
+      spec:
+        {{- with .Values.storage.storageClass.name }}
+        storageClassName: {{ . }}
+        {{- end }}
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests:
+            storage: {{ $gw.persistentQueue.size }}
+  volumeMounts:
+    - name: queue
+      mountPath: /var/lib/otelcol/queue
+  {{- end }}
   env:
     - name: GOMEMLIMIT
-      value: "420MiB"
+      value: {{ include "argus.goMemLimit" $gw.resources.limits.memory | quote }}
     - name: CLICKHOUSE_PASSWORD
       valueFrom:
         secretKeyRef:
@@ -146,8 +165,8 @@ spec:
           - { key: k8s.cluster.name, value: {{ .Values.cluster.name | quote }}, action: upsert }
       memory_limiter:
         check_interval: 1s
-        limit_mib: 400
-        spike_limit_mib: 80
+        limit_percentage: 80
+        spike_limit_percentage: 20
       k8sattributes:
         auth_type: "serviceAccount"
         passthrough: false
@@ -294,14 +313,29 @@ spec:
         sending_queue:
           enabled: true
           num_consumers: 2
+          {{- if $gw.persistentQueue.enabled }}
+          queue_size: 5000
+          storage: file_storage/queue
+          {{- else }}
           queue_size: 128
+          {{- end }}
         retry_on_failure:
           enabled: true
           initial_interval: 5s
           max_interval: 30s
-          max_elapsed_time: 30s
+          # persistent queue: retry until SigNoz is back (bounded by disk)
+          max_elapsed_time: {{ ternary "0s" "30s" $gw.persistentQueue.enabled }}
+    {{- if $gw.persistentQueue.enabled }}
+    extensions:
+      file_storage/queue:
+        directory: /var/lib/otelcol/queue
+        create_directory: true
+    {{- end }}
 
     service:
+      {{- if $gw.persistentQueue.enabled }}
+      extensions: [file_storage/queue]
+      {{- end }}
       pipelines:
         traces:
           receivers: [otlp]
