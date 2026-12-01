@@ -3,7 +3,7 @@
 set -euo pipefail
 
 NAMESPACE="${ARGUS_NAMESPACE:-argus-system}"
-PASSWORD="${CLICKHOUSE_PASSWORD:-argus123}"
+PASSWORD="${CLICKHOUSE_PASSWORD:-$(kubectl -n "${ARGUS_NAMESPACE:-argus-system}" get secret argus-clickhouse-secret -o jsonpath='{.data.CLICKHOUSE_PASSWORD}' | base64 -d)}"
 GATEWAY_URL="http://argus-gateway-collector.argus-system.svc.cluster.local:4318"
 POD_0="chi-argus-clickhouse-argus-cluster-0-0-0"
 POD_1="chi-argus-clickhouse-argus-cluster-0-1-0"

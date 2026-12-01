@@ -3,7 +3,7 @@
 set -euo pipefail
 
 NAMESPACE="${ARGUS_NAMESPACE:-argus-system}"
-CLICKHOUSE_PASSWORD="${ARGUS_CLICKHOUSE_PASSWORD:-argus123}"
+CLICKHOUSE_PASSWORD="${ARGUS_CLICKHOUSE_PASSWORD:-$(kubectl -n "${ARGUS_NAMESPACE:-argus-system}" get secret argus-clickhouse-secret -o jsonpath='{.data.CLICKHOUSE_PASSWORD}' | base64 -d)}"
 ADMIN_EMAIL="${SIGNOZ_ADMIN_EMAIL:-admin@argus.internal}"
 ADMIN_PASSWORD="${SIGNOZ_ADMIN_PASSWORD:-ArgusAdminPassword123!}"
 EVIDENCE_DIR=".harness/evidence/F007"

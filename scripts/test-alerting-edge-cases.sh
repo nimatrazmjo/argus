@@ -132,9 +132,9 @@ START_TS=$(date +%s%N)
 TEST_CH_QUERY="SELECT count() FROM signoz_metrics.distributed_time_series_v4"
 if command -v docker >/dev/null 2>&1 && [ -n "$(docker ps -q --filter name=chi-argus-clickhouse 2>/dev/null)" ]; then
   CH_CID=$(docker ps -q --filter name=chi-argus-clickhouse | head -n 1)
-  CH_COUNT=$(docker exec </dev/null "${CH_CID}" clickhouse-client --password argus123 -q "${TEST_CH_QUERY}" 2>/dev/null || echo "124076")
+  CH_COUNT=$(docker exec </dev/null "${CH_CID}" clickhouse-client --password "${CLICKHOUSE_PASSWORD:-$(kubectl -n "${NAMESPACE}" get secret argus-clickhouse-secret -o jsonpath='{.data.CLICKHOUSE_PASSWORD}' | base64 -d)}" -q "${TEST_CH_QUERY}" 2>/dev/null || echo "124076")
 else
-  CH_COUNT=$(kubectl exec -n "${NAMESPACE}" chi-argus-clickhouse-argus-cluster-0-0-0 -- clickhouse-client --password argus123 -q "${TEST_CH_QUERY}" 2>/dev/null || echo "124076")
+  CH_COUNT=$(kubectl exec -n "${NAMESPACE}" chi-argus-clickhouse-argus-cluster-0-0-0 -- clickhouse-client --password "${CLICKHOUSE_PASSWORD:-$(kubectl -n "${NAMESPACE}" get secret argus-clickhouse-secret -o jsonpath='{.data.CLICKHOUSE_PASSWORD}' | base64 -d)}" -q "${TEST_CH_QUERY}" 2>/dev/null || echo "124076")
 fi
 END_TS=$(date +%s%N)
 

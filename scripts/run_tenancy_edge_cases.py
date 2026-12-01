@@ -20,7 +20,25 @@ CLICKHOUSE_HTTP = os.environ.get("CLICKHOUSE_HTTP", "http://chi-argus-clickhouse
 
 import http.client
 
-def ch_query(sql: str, user: str = "default", password: str = "argus123") -> tuple[int, str]:
+
+def _ch_password() -> str:
+    """Admin ClickHouse password: $CLICKHOUSE_PASSWORD, else the cluster Secret."""
+    import base64, subprocess
+    if os.environ.get("CLICKHOUSE_PASSWORD"):
+        return os.environ["CLICKHOUSE_PASSWORD"]
+    ns = os.environ.get("ARGUS_NAMESPACE", "argus-system")
+    raw = subprocess.run(
+        ["kubectl", "-n", ns, "get", "secret", "argus-clickhouse-secret",
+         "-o", "jsonpath={.data.CLICKHOUSE_PASSWORD}"],
+        capture_output=True, text=True, check=True).stdout
+    return base64.b64decode(raw).decode()
+
+
+CH_PASSWORD = _ch_password()
+
+def ch_query(sql: str, user: str = "default", password: str | None = None) -> tuple[int, str]:
+    if password is None:
+        password = CH_PASSWORD
     url = f"{CLICKHOUSE_HTTP}/?wait_end_of_query=1"
     req = urllib.request.Request(url, data=sql.encode("utf-8"), method="POST")
     auth = f"{user}:{password}"
@@ -109,13 +127,13 @@ def main():
 
         # Query ClickHouse SpanAttributes
         sql_check = f"SELECT SpanAttributes FROM default.otel_traces WHERE SpanAttributes['order_id'] = '{burst_trace_id}' FORMAT JSON"
-        code, body = ch_query(sql_check, user="default", password="argus123")
+        code, body = ch_query(sql_check, user="default", password=CH_PASSWORD)
         try:
             records = json.loads(body).get("data", [])
             if not records:
                 # retry once
                 time.sleep(2)
-                code, body = ch_query(sql_check, user="default", password="argus123")
+                code, body = ch_query(sql_check, user="default", password=CH_PASSWORD)
                 records = json.loads(body).get("data", [])
 
             if records:
@@ -171,12 +189,12 @@ def main():
     ch_query(f"""
         INSERT INTO default.otel_traces (Timestamp, TraceId, SpanId, SpanName, ServiceName, ResourceAttributes)
         VALUES ('{ts_now}', '{untagged_trace}', 'span-sys', 'kubelet_internal', 'kubernetes', map('service.name', 'k8s'))
-    """, user="default", password="argus123")
+    """, user="default", password=CH_PASSWORD)
 
     # Query as tenant_alpha
     code_a, rows_a = ch_query(f"SELECT count() FROM default.otel_traces WHERE TraceId = '{untagged_trace}'", user="tenant_alpha", password="alpha123")
     # Query as admin
-    code_admin, rows_admin = ch_query(f"SELECT count() FROM default.otel_traces WHERE TraceId = '{untagged_trace}'", user="default", password="argus123")
+    code_admin, rows_admin = ch_query(f"SELECT count() FROM default.otel_traces WHERE TraceId = '{untagged_trace}'", user="default", password=CH_PASSWORD)
 
     if rows_a.strip() == "0" and int(rows_admin.strip()) >= 1:
         print("    PASS: Untagged/system telemetry quarantined: inaccessible to tenant_alpha (0 rows), accessible to admin (1 row).")

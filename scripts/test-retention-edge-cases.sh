@@ -6,7 +6,7 @@ set -euo pipefail
 
 NAMESPACE="${ARGUS_NAMESPACE:-argus-system}"
 CLICKHOUSE_USER="${CLICKHOUSE_USER:-default}"
-CLICKHOUSE_PASSWORD="${CLICKHOUSE_PASSWORD:-argus123}"
+CLICKHOUSE_PASSWORD="${CLICKHOUSE_PASSWORD:-$(kubectl -n "${ARGUS_NAMESPACE:-argus-system}" get secret argus-clickhouse-secret -o jsonpath='{.data.CLICKHOUSE_PASSWORD}' | base64 -d)}"
 CH_POD="${CH_POD:-chi-argus-clickhouse-argus-cluster-0-0-0}"
 GATEWAY_URL="${GATEWAY_URL:-http://127.0.0.1:4318}"
 

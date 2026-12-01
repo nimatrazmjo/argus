@@ -16,10 +16,28 @@ import urllib.request
 import urllib.parse
 import secrets
 
+
+def _ch_password() -> str:
+    """Admin ClickHouse password: $CLICKHOUSE_PASSWORD, else the cluster Secret."""
+    import base64, subprocess
+    if os.environ.get("CLICKHOUSE_PASSWORD"):
+        return os.environ["CLICKHOUSE_PASSWORD"]
+    ns = os.environ.get("ARGUS_NAMESPACE", "argus-system")
+    raw = subprocess.run(
+        ["kubectl", "-n", ns, "get", "secret", "argus-clickhouse-secret",
+         "-o", "jsonpath={.data.CLICKHOUSE_PASSWORD}"],
+        capture_output=True, text=True, check=True).stdout
+    return base64.b64decode(raw).decode()
+
+
+CH_PASSWORD = _ch_password()
+
 CLICKHOUSE_HTTP = os.environ.get("CLICKHOUSE_HTTP", "http://chi-argus-clickhouse-argus-cluster-0-0.argus-system.svc.cluster.local:8123")
 EVIDENCE_DIR = os.environ.get("EVIDENCE_DIR", "/tmp/evidence-f015")
 
-def ch_query(sql: str, user: str = "default", password: str = "argus123") -> str:
+def ch_query(sql: str, user: str = "default", password: str | None = None) -> str:
+    if password is None:
+        password = CH_PASSWORD
     url = f"{CLICKHOUSE_HTTP}/?wait_end_of_query=1"
     req = urllib.request.Request(url, data=sql.encode("utf-8"), method="POST")
     auth = f"{user}:{password}"
@@ -55,7 +73,7 @@ def main():
     ('{ts_now}', '{alpha_trace}', 'span-a1', 'checkout_flow', 'alpha-service', map('tenant_id', 'tenant_alpha', 'service.name', 'alpha-service')),
     ('{ts_now}', '{beta_trace}', 'span-b1', 'billing_flow', 'beta-service', map('tenant_id', 'tenant_beta', 'service.name', 'beta-service'))
     """
-    ch_query(sql_insert, user="default", password="argus123")
+    ch_query(sql_insert, user="default", password=CH_PASSWORD)
     print("    Canary tenant traces successfully inserted into default.otel_traces.")
 
     # 2. Query as tenant_alpha
@@ -94,7 +112,7 @@ def main():
     print("--> [4/5] Executing SELECT query as 'default' administrator...")
     admin_rows = ch_query(
         f"SELECT TraceId, ResourceAttributes['tenant_id'] AS Tenant FROM default.otel_traces WHERE TraceId IN ('{alpha_trace}', '{beta_trace}') FORMAT TabSeparated",
-        user="default", password="argus123"
+        user="default", password=CH_PASSWORD
     )
     print(f"    admin query result:\n{admin_rows}")
 
@@ -107,7 +125,7 @@ def main():
     print("--> [5/5] Auditing active ClickHouse Row Policies in system catalog...")
     policies_json = ch_query(
         "SELECT short_name, database, table, select_filter, apply_to_list FROM system.row_policies FORMAT JSON",
-        user="default", password="argus123"
+        user="default", password=CH_PASSWORD
     )
     policies_data = json.loads(policies_json)
     print(f"    Catalog contains {len(policies_data.get('data', []))} active row policies.")

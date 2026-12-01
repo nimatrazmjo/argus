@@ -5,7 +5,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(dirname "${SCRIPT_DIR}")"
 NAMESPACE="argus-system"
-CLICKHOUSE_PASSWORD="${CLICKHOUSE_PASSWORD:-argus123}"
+CLICKHOUSE_PASSWORD="${CLICKHOUSE_PASSWORD:-$(kubectl -n "${ARGUS_NAMESPACE:-argus-system}" get secret argus-clickhouse-secret -o jsonpath='{.data.CLICKHOUSE_PASSWORD}' | base64 -d)}"
 CH_POD="chi-argus-clickhouse-argus-cluster-0-0-0"
 
 echo "================================================================="

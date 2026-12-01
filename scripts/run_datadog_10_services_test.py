@@ -24,6 +24,22 @@ import urllib.request
 import urllib.error
 import urllib.parse
 
+
+def _ch_password() -> str:
+    """Admin ClickHouse password: $CLICKHOUSE_PASSWORD, else the cluster Secret."""
+    import base64, subprocess
+    if os.environ.get("CLICKHOUSE_PASSWORD"):
+        return os.environ["CLICKHOUSE_PASSWORD"]
+    ns = os.environ.get("ARGUS_NAMESPACE", "argus-system")
+    raw = subprocess.run(
+        ["kubectl", "-n", ns, "get", "secret", "argus-clickhouse-secret",
+         "-o", "jsonpath={.data.CLICKHOUSE_PASSWORD}"],
+        capture_output=True, text=True, check=True).stdout
+    return base64.b64decode(raw).decode()
+
+
+CH_PASSWORD = _ch_password()
+
 SERVICES = [
     {"name": "argus-svc-gateway", "role": "gateway", "port": 8001},
     {"name": "argus-svc-auth", "role": "auth", "port": 8002},
@@ -301,7 +317,7 @@ def test_concurrency_and_disconnects():
 
 def test_clickhouse_persistence():
     print("\n[Test 6] Checking ClickHouse Telemetry Ingestion (NodePort :30123)...")
-    ch_pass = urllib.parse.quote(os.environ.get("CLICKHOUSE_PASSWORD", "argus123"))
+    ch_pass = urllib.parse.quote(CH_PASSWORD)
     url = f"http://localhost:30123/?user=default&password={ch_pass}&query=SELECT+count()+FROM+default.otel_logs"
     try:
         with urllib.request.urlopen(url, timeout=3) as resp:

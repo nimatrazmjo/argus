@@ -4,7 +4,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 NAMESPACE="${ARGUS_NAMESPACE:-argus-system}"
-PASSWORD="${CLICKHOUSE_PASSWORD:-argus123}"
+PASSWORD="${CLICKHOUSE_PASSWORD:-$(kubectl -n "${ARGUS_NAMESPACE:-argus-system}" get secret argus-clickhouse-secret -o jsonpath='{.data.CLICKHOUSE_PASSWORD}' | base64 -d)}"
 POD_0="chi-argus-clickhouse-argus-cluster-0-0-0"
 
 echo "--> [1/2] Verifying ClickHouse pod availability..."
