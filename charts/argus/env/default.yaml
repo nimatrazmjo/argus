@@ -1,0 +1,22 @@
+# Local / throwaway cluster (helmfile default environment).
+# Keeps the full demo surface on so the scripts/test-*.sh suites still run.
+environment: local
+cluster:
+  name: local
+secrets:
+  mode: generate
+llm:
+  enabled: true
+rum:
+  enabled: true
+paging:
+  enabled: true
+  servicenowMock:
+    enabled: true
+correlation:
+  enabled: true
+sso:
+  mockIdp:
+    enabled: true
+ingress:
+  enabled: true

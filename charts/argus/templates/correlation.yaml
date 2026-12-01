@@ -1,3 +1,4 @@
+{{- if .Values.correlation.enabled }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -57,7 +58,7 @@ spec:
             - name: PORT
               value: "9097"
             - name: SERVICENOW_URL
-              value: "http://argus-servicenow-mock.{{ .Release.Namespace }}.svc.cluster.local:8088/api/now/table/incident"
+              value: {{ include "argus.servicenowUrl" . | quote }}
             - name: CORRELATION_WINDOW_SECONDS
               value: "120"
           ports:
@@ -90,3 +91,4 @@ spec:
         - name: code
           configMap:
             name: argus-correlation-engine-code
+{{- end }}

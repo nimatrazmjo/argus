@@ -6,10 +6,13 @@ NAMESPACE="${ARGUS_NAMESPACE:-argus-system}"
 SKIP_TENANCY=false
 DEBUG=false
 KUBE_CONTEXT="${ARGUS_KUBE_CONTEXT:-}"
+ARGUS_ENV="${ARGUS_ENV:-default}"
 
 usage() {
-  echo "Usage: $0 [--skip-tenancy] [--namespace <ns>] [--debug] [--context <name>]"
+  echo "Usage: $0 [--env <default|dev|staging|prod>] [--skip-tenancy] [--namespace <ns>] [--debug] [--context <name>]"
   echo
+  echo "  --env            helmfile environment (default: default = local; env ARGUS_ENV)"
+  echo "                   dev|staging|prod need ARGUS_* vars, see charts/argus/env/azure.yaml.gotmpl"
   echo "  --skip-tenancy   Skip ClickHouse RLS / tenant policy apply"
   echo "  --namespace      Target namespace (default: argus-system)"
   echo "  --context        kube context (default: current context; env ARGUS_KUBE_CONTEXT)"
@@ -22,6 +25,7 @@ while [[ $# -gt 0 ]]; do
     --skip-tenancy)  SKIP_TENANCY=true ;;
     --debug)         DEBUG=true ;;
     --context)       KUBE_CONTEXT="$2"; shift ;;
+    --env)           ARGUS_ENV="$2"; shift ;;
     --namespace)     NAMESPACE="$2"; shift ;;
     -h|--help)       usage ;;
     *) echo "Unknown option: $1"; usage ;;
@@ -29,7 +33,17 @@ while [[ $# -gt 0 ]]; do
   shift
 done
 
-HELMFILE_ARGS=()
+case "$ARGUS_ENV" in
+  default|dev|staging|prod) ;;
+  *) echo "Unknown --env: $ARGUS_ENV"; usage ;;
+esac
+
+# Demo tenancy (tenant_alpha/beta/... users) and the ServiceNow-backed alert
+# channel are local-only. Real envs: single tenant; alerts -> Teams/email (phase 4).
+LOCAL_ONLY=true
+[ "$ARGUS_ENV" = default ] || { LOCAL_ONLY=false; SKIP_TENANCY=true; }
+
+HELMFILE_ARGS=(-e "$ARGUS_ENV")
 if [ "$DEBUG" = true ]; then
   set -x
   HELMFILE_ARGS+=(--debug)
@@ -57,7 +71,7 @@ kubectl config view --minify --flatten --context="$KUBE_CONTEXT" > "$PINNED_KUBE
   || fail "context '$KUBE_CONTEXT' not found"
 chmod 600 "$PINNED_KUBECONFIG"
 export KUBECONFIG="$PINNED_KUBECONFIG"
-echo "Using kube context: $KUBE_CONTEXT"
+echo "Using kube context: $KUBE_CONTEXT  (env: $ARGUS_ENV)"
 command -v helmfile  >/dev/null 2>&1 || fail "helmfile not found"
 
 # Step 1 — Helmfile (operators + all argus workloads)
@@ -88,8 +102,12 @@ step "[3b/3] Registering SigNoz admin (needs SIGNOZ_ADMIN_PASSWORD)..."
 ARGUS_NAMESPACE="$NAMESPACE" bash deploy/signoz/register-admin.sh
 
 # Creates the argus-default-webhook channel used by alert rules
-step "[3c/3] Syncing alert rules + notification channel..."
-ARGUS_NAMESPACE="$NAMESPACE" bash deploy/alerting/apply-rules.sh
+if [ "$LOCAL_ONLY" = true ]; then
+  step "[3c/3] Syncing alert rules + notification channel..."
+  ARGUS_NAMESPACE="$NAMESPACE" bash deploy/alerting/apply-rules.sh
+else
+  step "[3c/3] Skipping alert sync (env $ARGUS_ENV: Teams/email channels land in phase 4)"
+fi
 
 echo
 echo "================================================================="

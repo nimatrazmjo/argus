@@ -1,3 +1,4 @@
+{{- if .Values.sso.mockIdp.enabled }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -9,6 +10,7 @@ metadata:
 data:
   idp_mock.py: |
     {{ .Files.Get "files/idp_mock.py" | nindent 4 }}
+{{- end }}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -22,6 +24,7 @@ data:
   sso_gateway.py: |
     {{ .Files.Get "files/sso_gateway.py" | nindent 4 }}
 ---
+{{- if .Values.sso.mockIdp.enabled }}
 apiVersion: v1
 kind: Service
 metadata:
@@ -39,7 +42,9 @@ spec:
       protocol: TCP
   selector:
     app.kubernetes.io/name: argus-idp
+{{- end }}
 ---
+{{- if .Values.sso.mockIdp.enabled }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -107,6 +112,7 @@ spec:
         - name: code
           configMap:
             name: argus-idp-code
+{{- end }}
 ---
 apiVersion: v1
 kind: Service

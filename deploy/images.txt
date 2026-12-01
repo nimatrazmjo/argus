@@ -16,8 +16,9 @@ ghcr.io/jkroepke/kube-webhook-certgen:1.8.9
 
 # ClickHouse Server & S3 Cold Storage
 clickhouse/clickhouse-server:25.12.5
-clickhouse/clickhouse-keeper:latest
-chrislusf/seaweedfs:latest
+clickhouse/clickhouse-keeper:25.12.5
+chrislusf/seaweedfs:4.50
+registry.k8s.io/pause:3.10
 
 # Base Images & Sample Microservices
 python:3.12-alpine

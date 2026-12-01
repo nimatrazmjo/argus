@@ -53,7 +53,7 @@ spec:
       automountServiceAccountToken: false
       containers:
         - name: s3-server
-          image: chrislusf/seaweedfs:latest
+          image: chrislusf/seaweedfs:4.50
           imagePullPolicy: IfNotPresent
           args:
             - "server"

@@ -2,10 +2,25 @@
 # Set => <registry>/argus/<name:tag>; import first (see deploy/images.txt).
 imageRegistry: ""
 
+# Stamped on every record by the gateway (resource attributes
+# deployment.environment / k8s.cluster.name). One Argus per env.
+environment: local
+cluster:
+  name: local
+
 clickhouse:
-  password: argus123
-  keeperImage: clickhouse/clickhouse-keeper:latest
+  keeperImage: clickhouse/clickhouse-keeper:25.12.5
   serverImage: clickhouse/clickhouse-server:25.12.5
+  # Source networks allowed to log in as any ClickHouse user.
+  # Local default is open; per-env values must set the cluster pod CIDR(s).
+  allowedNetworks:
+    - "::/0"
+  # Read-only user (argus_readonly) for humans / tools; password in
+  # argus-clickhouse-secret key CLICKHOUSE_READONLY_PASSWORD.
+  readonlyUser:
+    enabled: true
+  # TTL the OTel clickhouse exporter applies to tables it creates.
+  exporterTtl: 72h
 
 signoz:
   image: signoz/signoz:v0.145.0
@@ -13,13 +28,49 @@ signoz:
   # schema migrator retries while ClickHouse/keeper come up (slow clusters need many)
   migratorBackoffLimit: 30
 
+# Secret source. No secret values live in this file.
+#   generate — chart creates random values on first install, reuses them on
+#              upgrade (lookup). Local / throwaway clusters.
+#   existing — chart creates nothing; Secrets below must already exist.
+#   keyvault — Azure Key Vault via Secrets Store CSI, synced into the same
+#              Secret names by the argus-secrets-sync pod (workload identity).
+# Secrets / keys consumed by the chart:
+#   argus-clickhouse-secret  CLICKHOUSE_PASSWORD, CLICKHOUSE_READONLY_PASSWORD
+#   argus-sso-secret         jwt-secret
+#   argus-rum-secret         ingest-token, RUM_INGEST_TOKEN   (rum.enabled)
+#   argus-paging-secret      PAGING_WEBHOOK_TOKEN
 secrets:
-  pagingWebhookToken: argus-paging-webhook-token-32b
-  rumIngestToken: argus-rum-ingest-token-default-32b
-  jwtSecret: argus-agency-piv-cac-shared-secret-key-32b
+  mode: generate
+  keyvault:
+    name: ""          # Key Vault name
+    tenantId: ""      # Entra tenant id
+    clientId: ""      # UAMI client id with "Key Vault Secrets User" on the vault
+    syncImage: registry.k8s.io/pause:3.10
+    # Key Vault secret names (k8s key -> KV object)
+    objects:
+      clickhousePassword: clickhouse-password
+      clickhouseReadonlyPassword: clickhouse-readonly-password
+      jwtSecret: jwt-secret
+      rumIngestToken: rum-ingest-token
+      pagingWebhookToken: paging-webhook-token
+
+# Optional components
+llm:
+  enabled: false      # AIOps NL-query / incident summaries (needs external LLM endpoint)
+rum:
+  enabled: false      # RUM collector + session replay (stores DOM snapshots)
+paging:
+  enabled: false      # paging gateway -> ServiceNow incidents
+  servicenowUrl: ""   # ServiceNow Incident Table API; empty = in-chart mock
+  servicenowMock:
+    enabled: false    # local stand-in for ServiceNow; never in a real env
+correlation:
+  enabled: false      # alert correlation -> ServiceNow (uses paging.servicenowUrl)
 
 storage:
-  s3Image: chrislusf/seaweedfs:latest
+  # SeaweedFS S3 cold tier (air-gapped / local). Azure uses Blob (phase 1).
+  s3Enabled: true
+  s3Image: chrislusf/seaweedfs:4.50
   pyroscopeImage: grafana/pyroscope:1.7.1
 
 infra:
@@ -31,11 +82,20 @@ otel:
   autoinstrumentPythonImage: ghcr.io/open-telemetry/opentelemetry-operator/autoinstrumentation-python:0.65b0
   autoinstrumentNodejsImage: ghcr.io/open-telemetry/opentelemetry-operator/autoinstrumentation-nodejs:0.78.0
   autoinstrumentJavaImage: ghcr.io/open-telemetry/opentelemetry-operator/autoinstrumentation-java:2
+  # Kubernetes events -> logs pipeline (k8sobjects receiver on the gateway).
+  k8sEvents:
+    enabled: true
 
 beyla:
   image: grafana/beyla:2.2.4
 
+sso:
+  # Mock OIDC IdP with hardcoded demo users. Local only; real IdP = phase 3.
+  mockIdp:
+    enabled: false
+
 ingress:
-  enabled: true
-  className: traefik
+  # Routes to the SSO gateway. Keep off in real envs until phase 3 (real IdP).
+  enabled: false
+  className: traefik      # per env: traefik-dev / traefik-prod
   host: argus.local

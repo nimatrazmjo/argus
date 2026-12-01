@@ -1,3 +1,6 @@
+{{- if not .Values.storage.s3Enabled }}
+{{- fail "storage.s3Enabled=false needs the Azure Blob cold tier (phase 1, not implemented yet)" }}
+{{- end }}
 apiVersion: "clickhouse-keeper.altinity.com/v1"
 kind: "ClickHouseKeeperInstallation"
 metadata:
@@ -69,6 +72,7 @@ spec:
     templates:
       podTemplate: clickhouse-template
       dataVolumeClaimTemplate: data-storage
+      serviceTemplate: chi-service
   configuration:
     zookeeper:
       nodes:
@@ -79,12 +83,27 @@ spec:
         secretKeyRef:
           name: argus-clickhouse-secret
           key: CLICKHOUSE_PASSWORD
-      default/networks/ip: "::/0"
+      default/networks/ip:
+        {{- toYaml (concat (list "127.0.0.1" "::1") .Values.clickhouse.allowedNetworks | uniq) | nindent 8 }}
       default/settings/allow_experimental_json_type: "1"
       default/settings/allow_experimental_object_type: "1"
+      {{- if .Values.clickhouse.readonlyUser.enabled }}
+      argus_readonly/password/valueFrom:
+        secretKeyRef:
+          name: argus-clickhouse-secret
+          key: CLICKHOUSE_READONLY_PASSWORD
+      argus_readonly/networks/ip:
+        {{- toYaml (concat (list "127.0.0.1" "::1") .Values.clickhouse.allowedNetworks | uniq) | nindent 8 }}
+      argus_readonly/profile: readonly
+      {{- end }}
     profiles:
       default/allow_experimental_json_type: "1"
       default/allow_experimental_object_type: "1"
+      {{- if .Values.clickhouse.readonlyUser.enabled }}
+      readonly/readonly: "1"
+      readonly/max_execution_time: "60"
+      readonly/max_memory_usage: "4000000000"
+      {{- end }}
     files:
       "{users}/json.xml": |
         <clickhouse>
@@ -177,6 +196,17 @@ spec:
           shardsCount: 1
           replicasCount: 1
   templates:
+    # In-cluster only (never LoadBalancer): allowedNetworks may be ::/0 = all pods.
+    serviceTemplates:
+      - name: chi-service
+        generateName: "clickhouse-{chi}"
+        spec:
+          type: ClusterIP
+          ports:
+            - name: http
+              port: 8123
+            - name: tcp
+              port: 9000
     podTemplates:
       - name: clickhouse-template
         spec:

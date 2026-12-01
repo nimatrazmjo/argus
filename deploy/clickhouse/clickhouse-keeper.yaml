@@ -20,7 +20,7 @@ spec:
         spec:
           containers:
             - name: clickhouse-keeper
-              image: clickhouse/clickhouse-keeper:latest
+              image: clickhouse/clickhouse-keeper:25.12.5
               imagePullPolicy: IfNotPresent
               resources:
                 requests:

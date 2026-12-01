@@ -1,3 +1,4 @@
+{{- if .Values.storage.s3Enabled }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -117,3 +118,4 @@ spec:
         - name: s3-data
           persistentVolumeClaim:
             claimName: argus-s3-pvc
+{{- end }}

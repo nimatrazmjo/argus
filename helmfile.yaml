@@ -1,3 +1,12 @@
+# One Argus per environment (docs/per-env-deployment-plan.md).
+#   helmfile sync                 -> local/throwaway cluster (env "default")
+#   helmfile -e dev|staging|prod  -> real env; see charts/argus/env/azure.yaml.gotmpl
+environments:
+  default: {}
+  dev: {}
+  staging: {}
+  prod: {}
+---
 repositories:
   - name: open-telemetry
     url: https://open-telemetry.github.io/opentelemetry-helm-charts
@@ -51,4 +60,5 @@ releases:
       - prometheus-operator
     values:
       - charts/argus/values.yaml
+      - charts/argus/env/{{ if eq .Environment.Name "default" }}default.yaml{{ else }}azure.yaml.gotmpl{{ end }}
       - charts/argus/registry-override.yaml.gotmpl

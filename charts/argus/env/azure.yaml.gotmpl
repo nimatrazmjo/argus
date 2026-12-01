@@ -1,0 +1,57 @@
+{{- /*
+Real envs (helmfile -e dev|staging|prod). One Argus per env, nothing shared.
+Ids come from env vars so no tenant / vault / network values live in git.
+
+Required:
+  ARGUS_CLUSTER_NAME       AKS cluster name (stamped as k8s.cluster.name)
+  ARGUS_INGRESS_HOST       Argus UI host
+  ARGUS_KV_NAME           env Key Vault
+  ARGUS_KV_TENANT_ID       Entra tenant id
+  ARGUS_KV_CLIENT_ID       UAMI client id ("Key Vault Secrets User" on the vault)
+Optional:
+  ARGUS_CH_ALLOWED_CIDRS   comma-separated CIDRs allowed to log in to ClickHouse;
+                           default ::/0 = all pods (Service is ClusterIP, in-cluster only)
+  ARGUS_INGRESS_CLASS      default: traefik-dev (dev), traefik-prod (prod); required for staging
+*/ -}}
+{{- $env := .Environment.Name -}}
+{{- $defaultClass := dict "dev" "traefik-dev" "prod" "traefik-prod" -}}
+environment: {{ $env }}
+cluster:
+  name: {{ requiredEnv "ARGUS_CLUSTER_NAME" | quote }}
+clickhouse:
+  allowedNetworks:
+  {{- range (env "ARGUS_CH_ALLOWED_CIDRS" | default "::/0" | splitList ",") }}
+    - {{ trim . | quote }}
+  {{- end }}
+secrets:
+  mode: keyvault
+  keyvault:
+    name: {{ requiredEnv "ARGUS_KV_NAME" | quote }}
+    tenantId: {{ requiredEnv "ARGUS_KV_TENANT_ID" | quote }}
+    clientId: {{ requiredEnv "ARGUS_KV_CLIENT_ID" | quote }}
+# Ingress stays off until phase 3 (real IdP); className/host pre-set for then.
+ingress:
+  enabled: false
+  {{- if hasKey $defaultClass $env }}
+  className: {{ env "ARGUS_INGRESS_CLASS" | default (index $defaultClass $env) | quote }}
+  {{- else }}
+  className: {{ requiredEnv "ARGUS_INGRESS_CLASS" | quote }}
+  {{- end }}
+  host: {{ requiredEnv "ARGUS_INGRESS_HOST" | quote }}
+# Off in real envs (docs/per-env-deployment-plan.md: D5, phase 3/4).
+sso:
+  mockIdp:
+    enabled: false
+llm:
+  enabled: false
+rum:
+  enabled: false
+paging:
+  enabled: false
+  servicenowMock:
+    enabled: false
+correlation:
+  enabled: false
+# Azure Blob cold tier lands in phase 1; SeaweedFS until then.
+storage:
+  s3Enabled: true

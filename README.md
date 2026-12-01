@@ -235,7 +235,7 @@ The sync scripts (3b–3c) run their API calls inside the `argus-sso-gateway` po
 
 **Bash**
 ```bash
-./deploy.sh [--skip-tenancy] [--context <name>] [--namespace <ns>] [--debug]
+./deploy.sh [--env <default|dev|staging|prod>] [--skip-tenancy] [--context <name>] [--namespace <ns>] [--debug]
 ```
 
 **PowerShell**
@@ -245,6 +245,7 @@ The sync scripts (3b–3c) run their API calls inside the `argus-sso-gateway` po
 
 | Flag | Default | Purpose |
 | :--- | :--- | :--- |
+| `--env` | `default` | Helmfile environment (env `ARGUS_ENV`). `default` = local/throwaway cluster with the full demo surface. `dev` / `staging` / `prod` = one isolated Argus per environment: Key Vault secrets, demo components off, no ingress until a real IdP; needs the `ARGUS_*` vars listed in [`charts/argus/env/azure.yaml.gotmpl`](charts/argus/env/azure.yaml.gotmpl). See [per-env plan](docs/per-env-deployment-plan.md). Bash only. |
 | `--skip-tenancy` / `-SkipTenancy` | off | Skip ClickHouse RLS and tenant policy apply — use when re-deploying without changing tenancy config |
 | `--context` | current context | Kube context to deploy to (env `ARGUS_KUBE_CONTEXT`). Pinned for kubectl, helm, helmfile and all child scripts through a private temp kubeconfig, so a context switch elsewhere can't redirect a run and your global current-context is never changed. Bash only. |
 | `--debug` | off | Shell trace (`set -x`) plus `helmfile --debug`. Very verbose and may expose secrets — don't share the output. Bash only. |
@@ -273,6 +274,25 @@ The sync scripts (3b–3c) run their API calls inside the `argus-sso-gateway` po
 ```
 
 > **Note (Windows):** `deploy.ps1` calls `bash` for the sub-scripts (`apply-tenancy.sh`, `register-admin.sh`, `apply-rules.sh`). WSL or Git Bash must be on `PATH`.
+
+---
+
+### Secrets
+
+No secret values live in the repo. `secrets.mode` in [`charts/argus/values.yaml`](charts/argus/values.yaml):
+
+| Mode | Used by | Behavior |
+| :--- | :--- | :--- |
+| `generate` | `default` env | Random values on first install, reused on upgrade |
+| `keyvault` | `dev` / `staging` / `prod` | Azure Key Vault via Secrets Store CSI (workload identity), synced into the same Secret names |
+| `existing` | — | Chart creates nothing; pre-create the Secrets |
+
+Scripts read the ClickHouse admin password from `$CLICKHOUSE_PASSWORD`, else from the `argus-clickhouse-secret` Secret:
+```bash
+kubectl -n argus-system get secret argus-clickhouse-secret -o jsonpath='{.data.CLICKHOUSE_PASSWORD}' | base64 -d
+```
+
+Render checks (no cluster): `./scripts/test-chart-render.sh`, `./scripts/test-redaction-render.sh` (needs docker).
 
 ---
 

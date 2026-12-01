@@ -19,6 +19,9 @@ rules:
   - apiGroups: [batch]
     resources: [jobs, cronjobs]
     verbs: [get, list, watch]
+  - apiGroups: ["", "events.k8s.io"]
+    resources: [events]
+    verbs: [get, list, watch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -126,8 +129,21 @@ spec:
               scrape_timeout: 25s
               static_configs:
                 - targets: ['kube-state-metrics.{{ .Release.Namespace }}.svc.cluster.local:8080']
+      {{- if .Values.otel.k8sEvents.enabled }}
+      # Single gateway replica => no duplicate events. Revisit if replicas > 1.
+      k8sobjects:
+        auth_type: serviceAccount
+        objects:
+          - name: events
+            mode: watch
+            group: events.k8s.io
+      {{- end }}
 
     processors:
+      resource/identity:
+        attributes:
+          - { key: deployment.environment, value: {{ .Values.environment | quote }}, action: upsert }
+          - { key: k8s.cluster.name, value: {{ .Values.cluster.name | quote }}, action: upsert }
       memory_limiter:
         check_interval: 1s
         limit_mib: 400
@@ -156,6 +172,8 @@ spec:
               - delete_key(attributes, "ssn")
               - delete_key(attributes, "credit_card")
               - replace_all_patterns(attributes, "value", "\\b\\d{3}-\\d{2}-\\d{4}\\b", "[REDACTED_SSN]")
+              - replace_all_patterns(attributes, "value", "(?i)\\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}\\b", "[REDACTED_EMAIL]")
+              - replace_all_patterns(attributes, "value", "\\(?\\b\\d{3}\\)?[-. ]\\d{3}[-.]\\d{4}\\b", "[REDACTED_PHONE]")
               - replace_all_patterns(attributes, "value", "\\b(?:\\d[ -]*?){13,16}\\b", "[REDACTED_PAN]")
           - context: spanevent
             statements:
@@ -166,7 +184,13 @@ spec:
               - delete_key(attributes, "cjis_fbi_number")
               - delete_key(attributes, "ssn")
               - replace_all_patterns(attributes, "value", "\\b\\d{3}-\\d{2}-\\d{4}\\b", "[REDACTED_SSN]")
+              - replace_all_patterns(attributes, "value", "(?i)\\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}\\b", "[REDACTED_EMAIL]")
+              - replace_all_patterns(attributes, "value", "\\(?\\b\\d{3}\\)?[-. ]\\d{3}[-.]\\d{4}\\b", "[REDACTED_PHONE]")
               - replace_all_patterns(attributes, "value", "\\b(?:\\d[ -]*?){13,16}\\b", "[REDACTED_PAN]")
+          - context: resource
+            statements:
+              - replace_all_patterns(attributes, "value", "\\b\\d{3}-\\d{2}-\\d{4}\\b", "[REDACTED_SSN]")
+              - replace_all_patterns(attributes, "value", "(?i)\\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}\\b", "[REDACTED_EMAIL]")
         log_statements:
           - context: log
             statements:
@@ -179,10 +203,38 @@ spec:
               - delete_key(attributes, "ssn")
               - delete_key(attributes, "credit_card")
               - replace_all_patterns(attributes, "value", "\\b\\d{3}-\\d{2}-\\d{4}\\b", "[REDACTED_SSN]")
+              - replace_all_patterns(attributes, "value", "(?i)\\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}\\b", "[REDACTED_EMAIL]")
+              - replace_all_patterns(attributes, "value", "\\(?\\b\\d{3}\\)?[-. ]\\d{3}[-.]\\d{4}\\b", "[REDACTED_PHONE]")
               - replace_all_patterns(attributes, "value", "\\b(?:\\d[ -]*?){13,16}\\b", "[REDACTED_PAN]")
               - replace_pattern(body, "\\b\\d{3}-\\d{2}-\\d{4}\\b", "[REDACTED_SSN]")
+              - replace_pattern(body, "(?i)\\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}\\b", "[REDACTED_EMAIL]")
+              - replace_pattern(body, "\\(?\\b\\d{3}\\)?[-. ]\\d{3}[-.]\\d{4}\\b", "[REDACTED_PHONE]")
               - replace_pattern(body, "\\b(?:\\d[ -]*?){13,16}\\b", "[REDACTED_PAN]")
               - replace_pattern(body, "(?i)(password|secret|token|auth_token|api_key|cjis_fbi_number|ssn)=[^&\\s,;]+", "$$1=[REDACTED]")
+          - context: resource
+            statements:
+              - replace_all_patterns(attributes, "value", "\\b\\d{3}-\\d{2}-\\d{4}\\b", "[REDACTED_SSN]")
+              - replace_all_patterns(attributes, "value", "(?i)\\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}\\b", "[REDACTED_EMAIL]")
+        metric_statements:
+          - context: datapoint
+            statements:
+              - delete_key(attributes, "password")
+              - delete_key(attributes, "token")
+              - delete_key(attributes, "auth_token")
+              - delete_key(attributes, "secret")
+              - delete_key(attributes, "api_key")
+              - delete_key(attributes, "cjis_fbi_number")
+              - delete_key(attributes, "ssn")
+              - delete_key(attributes, "credit_card")
+              - delete_key(attributes, "email")
+              - replace_all_patterns(attributes, "value", "\\b\\d{3}-\\d{2}-\\d{4}\\b", "[REDACTED_SSN]")
+              - replace_all_patterns(attributes, "value", "\\b(?:\\d[ -]*?){13,16}\\b", "[REDACTED_PAN]")
+              - replace_all_patterns(attributes, "value", "(?i)\\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}\\b", "[REDACTED_EMAIL]")
+              - replace_all_patterns(attributes, "value", "\\(?\\b\\d{3}\\)?[-. ]\\d{3}[-.]\\d{4}\\b", "[REDACTED_PHONE]")
+          - context: resource
+            statements:
+              - replace_all_patterns(attributes, "value", "\\b\\d{3}-\\d{2}-\\d{4}\\b", "[REDACTED_SSN]")
+              - replace_all_patterns(attributes, "value", "(?i)\\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}\\b", "[REDACTED_EMAIL]")
       transform/cardinality:
         error_mode: ignore
         metric_statements:
@@ -221,7 +273,7 @@ spec:
         database: "default"
         username: "default"
         password: "${env:CLICKHOUSE_PASSWORD}"
-        ttl: 72h
+        ttl: {{ .Values.clickhouse.exporterTtl }}
         timeout: 45s
         sending_queue:
           enabled: true
@@ -251,15 +303,15 @@ spec:
       pipelines:
         traces:
           receivers: [otlp]
-          processors: [memory_limiter, k8sattributes, transform/redaction, transform/cardinality, batch]
+          processors: [memory_limiter, resource/identity, k8sattributes, transform/redaction, transform/cardinality, batch]
           exporters: [clickhouse, otlp/signoz]
         metrics:
           receivers: [otlp, prometheus/kube-state-metrics]
-          processors: [memory_limiter, k8sattributes, transform/cardinality, batch]
+          processors: [memory_limiter, resource/identity, k8sattributes, transform/redaction, transform/cardinality, batch]
           exporters: [clickhouse, otlp/signoz]
         logs:
-          receivers: [otlp]
-          processors: [memory_limiter, k8sattributes, filter/log_level, transform/redaction, transform/cardinality, batch]
+          receivers: [otlp{{ if .Values.otel.k8sEvents.enabled }}, k8sobjects{{ end }}]
+          processors: [memory_limiter, resource/identity, k8sattributes, filter/log_level, transform/redaction, transform/cardinality, batch]
           exporters: [clickhouse, otlp/signoz]
 ---
 # OTel Node Collector (daemonset mode)
@@ -295,16 +347,10 @@ spec:
     - name: varlogpods
       mountPath: /var/log/pods
       readOnly: true
-    - name: varlibdockercontainers
-      mountPath: /var/lib/docker/containers
-      readOnly: true
   volumes:
     - name: varlogpods
       hostPath:
         path: /var/log/pods
-    - name: varlibdockercontainers
-      hostPath:
-        path: /var/lib/docker/containers
   config:
     receivers:
       otlp:
