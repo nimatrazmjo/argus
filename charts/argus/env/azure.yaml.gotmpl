@@ -11,6 +11,14 @@ Required:
 Optional:
   ARGUS_CH_ALLOWED_CIDRS   comma-separated CIDRs allowed to log in to ClickHouse;
                            default ::/0 = all pods (Service is ClusterIP, in-cluster only)
+  ARGUS_COLD_TIER          azure|none; default prod=azure, dev/staging=none
+  ARGUS_BLOB_ACCOUNT       storage account (required when cold tier = azure)
+  ARGUS_BLOB_CONTAINER     default argus-cold
+  ARGUS_CH_CLIENT_ID       ClickHouse UAMI client id (required when azure): "Storage Blob
+                           Data Contributor" on the account, federated with
+                           system:serviceaccount:<ns>:clickhouse
+  ARGUS_CH_DISK_SIZE       hot PVC per replica; default dev 64Gi, staging 128Gi, prod 512Gi
+  ARGUS_DISK_SKU           default Premium_ZRS (Premium_LRS if node pool not zonal)
   ARGUS_INGRESS_CLASS      default: traefik-dev (dev), traefik-prod (prod); required for staging
 */ -}}
 {{- $env := .Environment.Name -}}
@@ -52,6 +60,37 @@ paging:
     enabled: false
 correlation:
   enabled: false
-# Azure Blob cold tier lands in phase 1; SeaweedFS until then.
+# SigNoz tables are the only store (no default.otel_* PII copy).
+otel:
+  rawClickhouseExport:
+    enabled: false
+{{- /* per-env defaults; retention = docs/per-env-deployment-plan.md */}}
+{{- $p := dict
+  "dev"     (dict "cold" "none"  "disk" "64Gi"  "logs" (list 7 0)  "traces" (list 3 0)  "metrics" (list 7 0)  "rollup" (list 30 0))
+  "staging" (dict "cold" "none"  "disk" "128Gi" "logs" (list 14 0) "traces" (list 7 0)  "metrics" (list 14 0) "rollup" (list 90 0))
+  "prod"    (dict "cold" "azure" "disk" "512Gi" "logs" (list 90 30) "traces" (list 30 7) "metrics" (list 15 0) "rollup" (list 395 30))
+}}
+{{- $e := index $p $env }}
+{{- $cold := env "ARGUS_COLD_TIER" | default (index $e "cold") }}
 storage:
-  s3Enabled: true
+  cold:
+    type: {{ $cold }}
+    {{- if eq $cold "azure" }}
+    azure:
+      storageAccount: {{ requiredEnv "ARGUS_BLOB_ACCOUNT" | quote }}
+      container: {{ env "ARGUS_BLOB_CONTAINER" | default "argus-cold" | quote }}
+      clientId: {{ requiredEnv "ARGUS_CH_CLIENT_ID" | quote }}
+    {{- end }}
+  storageClass:
+    create: true
+    name: argus-premium
+    skuName: {{ env "ARGUS_DISK_SKU" | default "Premium_ZRS" }}
+  clickhouseDisk: {{ env "ARGUS_CH_DISK_SIZE" | default (index $e "disk") }}
+  keeperDisk: 10Gi
+  pyroscopeDisk: 32Gi
+retention:
+  {{- range $k, $sig := dict "logs" "logs" "traces" "traces" "metrics" "metrics" "rollup" "metricsRollup" }}
+  {{- $v := index $e $k }}
+  {{- $coldAfter := ternary (index $v 1) 0 (ne $cold "none") }}
+  {{ $sig }}: {days: {{ index $v 0 }}, coldAfterDays: {{ $coldAfter }}}
+  {{- end }}

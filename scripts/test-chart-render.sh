@@ -16,12 +16,13 @@ has()  { grep -Eq -- "$2" "$1"; }
 render() { # <env> <out>
   local env="$1" out="$2"
   if [ "$env" = default ]; then
-    helmfile -l name=argus template 2>/dev/null > "$out"
+    helmfile -l name=argus template --skip-deps 2>/dev/null > "$out"
   else
     ARGUS_CLUSTER_NAME="$env-aks" ARGUS_INGRESS_HOST="argus-$env.test" \
     ARGUS_CH_ALLOWED_CIDRS="10.10.0.0/16,10.20.0.0/16" ARGUS_INGRESS_CLASS="traefik-$env" \
     ARGUS_KV_NAME="kv-$env" ARGUS_KV_TENANT_ID="tenant" ARGUS_KV_CLIENT_ID="client" \
-      helmfile -e "$env" -l name=argus template 2>/dev/null > "$out"
+    ARGUS_BLOB_ACCOUNT="st" ARGUS_CH_CLIENT_ID="ch-client" \
+      helmfile -e "$env" -l name=argus template --skip-deps 2>/dev/null > "$out"
   fi
   [ -s "$out" ] || fail "$env: empty render"
 }
@@ -58,13 +59,36 @@ for env in dev staging prod; do
 done
 # default (no ARGUS_CH_ALLOWED_CIDRS) = all pods
 out="$WORK/prod-nocidr.yaml"
-( unset ARGUS_CH_ALLOWED_CIDRS; ARGUS_CLUSTER_NAME=p ARGUS_INGRESS_HOST=h ARGUS_KV_NAME=k ARGUS_KV_TENANT_ID=t ARGUS_KV_CLIENT_ID=c \
-  helmfile -e prod -l name=argus template 2>/dev/null > "$out" )
+( unset ARGUS_CH_ALLOWED_CIDRS; ARGUS_CLUSTER_NAME=p ARGUS_INGRESS_HOST=h ARGUS_KV_NAME=k ARGUS_KV_TENANT_ID=t ARGUS_KV_CLIENT_ID=c ARGUS_BLOB_ACCOUNT=s ARGUS_CH_CLIENT_ID=x \
+  helmfile -e prod -l name=argus template --skip-deps 2>/dev/null > "$out" )
 has "$out" '- ::/0' && ok "prod: CIDRs default to all pods" || fail "prod: CIDR default"
 for env in default prod; do
   f="$WORK/$env.yaml"
   grep -A6 'name: chi-service' "$f" | grep -q 'type: ClusterIP' && ok "$env: ClickHouse Service ClusterIP" || fail "$env: ClickHouse Service type"
 done
+
+echo "== storage / retention (phase 1)"
+cfg() { awk "/^  tables.tsv:/,/^  columns.tsv:/" "$1"; }
+for env in dev staging prod; do
+  out="$WORK/$env.yaml"
+  has "$out" "^kind: StorageClass" && ok "$env: StorageClass" || fail "$env: StorageClass"
+  [ "$(grep -c "storageClassName: argus-premium" "$out")" -ge 3 ] && ok "$env: PVCs on argus-premium" || fail "$env: PVC class"
+  has "$out" "hostPath:" && grep -B3 "hostPath:" "$out" | grep -q pyroscope && fail "$env: pyroscope hostPath" || ok "$env: no pyroscope hostPath"
+  has "$out" "^  name: argus-s3\$" && fail "$env: SeaweedFS rendered" || ok "$env: no SeaweedFS"
+  has "$out" "^kind: CronJob" && has "$out" "name: argus-retention-r" && ok "$env: retention CronJob + Job" || fail "$env: retention"
+  grep -A3 "^        traces:\$" "$out" | grep -q "exporters: \[otlp/signoz\]" && ok "$env: no raw default.otel_* copy" || fail "$env: raw export on"
+done
+# retention values per env (seconds): traces dev 3d, staging 7d, prod 30d->cold 7d
+cfg "$WORK/dev.yaml"     | grep -q "signoz_index_v3	0	toDateTime(timestamp) + toIntervalSecond(259200)\$" && ok "dev: traces 3d" || fail "dev traces"
+cfg "$WORK/staging.yaml" | grep -q "signoz_index_v3	0	toDateTime(timestamp) + toIntervalSecond(604800)\$" && ok "staging: traces 7d" || fail "staging traces"
+cfg "$WORK/prod.yaml"    | grep -q "signoz_index_v3	1	toDateTime(timestamp) + toIntervalSecond(2592000), toDateTime(timestamp) + toIntervalSecond(604800) TO VOLUME .cold." && ok "prod: traces 30d, cold 7d" || fail "prod traces"
+cfg "$WORK/prod.yaml"    | grep -q "samples_v4_agg_30m	1	toDateTime(unix_milli / 1000) + toIntervalSecond(34128000)" && ok "prod: rollup 395d" || fail "prod rollup"
+grep -q "_retention_days	90" "$WORK/prod.yaml" && grep -q "_retention_days_cold	30" "$WORK/prod.yaml" && ok "prod: logs 90d, cold 30d" || fail "prod logs"
+grep -q "_retention_days	7\$" "$WORK/dev.yaml" && ok "dev: logs 7d" || fail "dev logs"
+has "$WORK/prod.yaml" "<use_workload_identity>true" && has "$WORK/prod.yaml" "serviceAccountName: clickhouse" && ok "prod: Blob cold tier via workload identity" || fail "prod azure cold"
+has "$WORK/prod.yaml" "storage: 512Gi" && ok "prod: 512Gi hot disk" || fail "prod disk"
+has "$WORK/dev.yaml" "storage.xml" && fail "dev: cold tier rendered" || ok "dev: no cold tier"
+has "$WORK/default.yaml" "<tiered>" && has "$WORK/default.yaml" "<tiered_hot_cold>" && ok "local: tiered + tiered_hot_cold policies" || fail "local policies"
 
 echo "== local env"
 out="$WORK/default.yaml"
@@ -72,15 +96,23 @@ out="$WORK/default.yaml"
 has "$out" '^  name: argus-idp$' && ok "local: demo surface on" || fail "local: demo surface"
 
 echo "== guards"
-helm template a charts/argus --set storage.s3Enabled=false >/dev/null 2>&1 \
-  && fail "s3Enabled=false should fail until phase 1" || ok "s3Enabled=false refused"
+helm template a charts/argus --set storage.cold.type=bogus >/dev/null 2>&1 \
+  && fail "bad cold.type should fail" || ok "bad cold.type refused"
+helm template a charts/argus --set storage.cold.type=azure >/dev/null 2>&1 \
+  && fail "azure cold without account should fail" || ok "azure cold requires account/identity"
+helm template a charts/argus --set storage.cold.type=none --set retention.logs.coldAfterDays=3 >/dev/null 2>&1 \
+  && fail "coldAfterDays with no cold tier should fail" || ok "coldAfterDays needs cold tier"
+helm template a charts/argus --set retention.traces.days=5 --set retention.traces.coldAfterDays=5 >/dev/null 2>&1 \
+  && fail "coldAfterDays >= days should fail" || ok "coldAfterDays < days enforced"
+( unset ARGUS_BLOB_ACCOUNT; ARGUS_CLUSTER_NAME=p ARGUS_INGRESS_HOST=h ARGUS_KV_NAME=k ARGUS_KV_TENANT_ID=t ARGUS_KV_CLIENT_ID=c ARGUS_CH_CLIENT_ID=x \
+  helmfile -e prod -l name=argus template --skip-deps >/dev/null 2>&1 ) && fail "prod without ARGUS_BLOB_ACCOUNT should fail" || ok "prod requires ARGUS_BLOB_ACCOUNT"
 helm template a charts/argus --set secrets.mode=keyvault >/dev/null 2>&1 \
   && fail "keyvault mode without ids should fail" || ok "keyvault mode requires ids"
 helm template a charts/argus --set secrets.mode=bogus >/dev/null 2>&1 \
   && fail "bad secrets.mode should fail" || ok "bad secrets.mode refused"
 helm template a charts/argus --set paging.enabled=true >/dev/null 2>&1 \
   && fail "paging without ServiceNow URL should fail" || ok "paging requires ServiceNow URL"
-( unset ARGUS_CLUSTER_NAME; helmfile -e prod -l name=argus template >/dev/null 2>&1 ) \
+( unset ARGUS_CLUSTER_NAME; helmfile -e prod -l name=argus template --skip-deps >/dev/null 2>&1 ) \
   && fail "prod without ARGUS_* vars should fail" || ok "prod requires ARGUS_* vars"
 
 echo "PASS: $PASS checks"

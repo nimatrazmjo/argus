@@ -1,5 +1,22 @@
-{{- if not .Values.storage.s3Enabled }}
-{{- fail "storage.s3Enabled=false needs the Azure Blob cold tier (phase 1, not implemented yet)" }}
+{{- $cold := .Values.storage.cold.type }}
+{{- if not (has $cold (list "seaweedfs" "azure" "none")) }}
+{{- fail (printf "storage.cold.type must be seaweedfs|azure|none, got %q" $cold) }}
+{{- end }}
+{{- if eq $cold "azure" }}
+{{- $_ := required "storage.cold.azure.storageAccount required" .Values.storage.cold.azure.storageAccount }}
+{{- $_ := required "storage.cold.azure.container required" .Values.storage.cold.azure.container }}
+{{- $_ := required "storage.cold.azure.clientId required" .Values.storage.cold.azure.clientId }}
+{{- end }}
+{{- $sc := .Values.storage.storageClass.name }}
+{{- if eq $cold "azure" }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: clickhouse
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    azure.workload.identity/client-id: {{ .Values.storage.cold.azure.clientId | quote }}
+---
 {{- end }}
 apiVersion: "clickhouse-keeper.altinity.com/v1"
 kind: "ClickHouseKeeperInstallation"
@@ -56,11 +73,14 @@ spec:
     volumeClaimTemplates:
       - name: keeper-storage
         spec:
+          {{- with $sc }}
+          storageClassName: {{ . }}
+          {{- end }}
           accessModes:
             - ReadWriteOnce
           resources:
             requests:
-              storage: 1Gi
+              storage: {{ .Values.storage.keeperDisk }}
 ---
 apiVersion: "clickhouse.altinity.com/v1"
 kind: "ClickHouseInstallation"
@@ -119,6 +139,10 @@ spec:
             </default>
           </profiles>
         </clickhouse>
+      {{- if ne $cold "none" }}
+      {{- $disk := ternary "azure_cold" "s3_cold" (eq $cold "azure") }}
+      {{- /* azure: spill to Blob when hot disk >90% full instead of failing inserts */}}
+      {{- $moveFactor := ternary "0.1" "0.0" (eq $cold "azure") }}
       storage.xml: |
         <clickhouse>
           <storage_configuration>
@@ -126,29 +150,55 @@ spec:
               <default>
                 <type>local</type>
               </default>
+              {{- if eq $cold "azure" }}
+              <azure_cold>
+                <type>object_storage</type>
+                <object_storage_type>azure_blob_storage</object_storage_type>
+                <metadata_type>local</metadata_type>
+                <storage_account_url>https://{{ .Values.storage.cold.azure.storageAccount }}.blob.core.windows.net</storage_account_url>
+                <container_name>{{ .Values.storage.cold.azure.container }}</container_name>
+                <use_workload_identity>true</use_workload_identity>
+              </azure_cold>
+              {{- else }}
               <s3_cold>
                 <type>s3</type>
                 <endpoint>http://argus-s3.{{ .Release.Namespace }}.svc.cluster.local:8333/argus-cold-storage/data/</endpoint>
                 <access_key_id>any</access_key_id>
                 <secret_access_key>any</secret_access_key>
               </s3_cold>
+              {{- end }}
             </disks>
             <policies>
+              <!-- SigNoz retention expects policy "tiered" + a named cold volume -->
+              <tiered>
+                <volumes>
+                  <default>
+                    <disk>default</disk>
+                  </default>
+                  <cold>
+                    <disk>{{ $disk }}</disk>
+                    <prefer_not_to_merge>true</prefer_not_to_merge>
+                    <perform_ttl_move_on_insert>false</perform_ttl_move_on_insert>
+                  </cold>
+                </volumes>
+                <move_factor>{{ $moveFactor }}</move_factor>
+              </tiered>
               <tiered_hot_cold>
                 <volumes>
                   <hot>
                     <disk>default</disk>
                   </hot>
                   <cold>
-                    <disk>s3_cold</disk>
+                    <disk>{{ $disk }}</disk>
                     <prefer_not_to_merge>true</prefer_not_to_merge>
                   </cold>
                 </volumes>
-                <move_factor>0.0</move_factor>
+                <move_factor>{{ $moveFactor }}</move_factor>
               </tiered_hot_cold>
             </policies>
           </storage_configuration>
         </clickhouse>
+      {{- end }}
       performance_tuning.xml: |
         <clickhouse>
           <logger>
@@ -209,7 +259,15 @@ spec:
               port: 9000
     podTemplates:
       - name: clickhouse-template
+        {{- if eq $cold "azure" }}
+        metadata:
+          labels:
+            azure.workload.identity/use: "true"
+        {{- end }}
         spec:
+          {{- if eq $cold "azure" }}
+          serviceAccountName: clickhouse
+          {{- end }}
           containers:
             - name: clickhouse
               image: {{ include "argus.image" (list $ .Values.clickhouse.serverImage) }}
@@ -245,9 +303,13 @@ spec:
                 failureThreshold: 15
     volumeClaimTemplates:
       - name: data-storage
+        # Retain: PVC delete must not destroy telemetry (StorageClass reclaimPolicy)
         spec:
+          {{- with $sc }}
+          storageClassName: {{ . }}
+          {{- end }}
           accessModes:
             - ReadWriteOnce
           resources:
             requests:
-              storage: 2Gi
+              storage: {{ .Values.storage.clickhouseDisk }}

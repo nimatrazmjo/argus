@@ -68,10 +68,40 @@ correlation:
   enabled: false      # alert correlation -> ServiceNow (uses paging.servicenowUrl)
 
 storage:
-  # SeaweedFS S3 cold tier (air-gapped / local). Azure uses Blob (phase 1).
-  s3Enabled: true
+  # Cold tier behind ClickHouse policies `tiered` (volumes default/cold, the
+  # name SigNoz expects) and `tiered_hot_cold` (hot/cold, legacy tables).
+  #   seaweedfs — in-chart S3 (local / air-gapped)
+  #   azure     — Azure Blob, ClickHouse authenticates via workload identity
+  #   none      — hot disk only; retention.*.coldAfterDays must be 0
+  cold:
+    type: seaweedfs
+    azure:
+      storageAccount: ""   # account name; private endpoint resolves via privatelink DNS
+      container: argus-cold
+      clientId: ""         # UAMI client id: "Storage Blob Data Contributor" on the account,
+                           # federated with system:serviceaccount:<ns>:clickhouse
   s3Image: chrislusf/seaweedfs:4.50
   pyroscopeImage: grafana/pyroscope:1.7.1
+  # StorageClass for ClickHouse / Keeper / Pyroscope PVCs. name "" = cluster default
+  # (pyroscope then uses a local hostPath PV — local clusters only).
+  storageClass:
+    create: false          # create it (AKS: Azure Disk CSI)
+    name: ""
+    skuName: Premium_ZRS   # Premium_LRS if the node pool is not zonal
+  clickhouseDisk: 2Gi      # per replica, hot tier
+  keeperDisk: 1Gi
+  pyroscopeDisk: 1Gi
+
+# Retention applied to SigNoz tables by the argus-retention CronJob (+ a Job per
+# release). Git is the source of truth: UI changes are reverted on next run.
+# days = delete after; coldAfterDays = move to cold volume (0 = never).
+retention:
+  enabled: true
+  schedule: "17 */6 * * *"
+  logs:          {days: 15, coldAfterDays: 0}
+  traces:        {days: 15, coldAfterDays: 0}
+  metrics:       {days: 30, coldAfterDays: 0}   # raw samples, 60s/5m aggregates
+  metricsRollup: {days: 30, coldAfterDays: 0}   # 30m aggregates + series index
 
 infra:
   kubeStateMetricsImage: registry.k8s.io/kube-state-metrics/kube-state-metrics:v2.14.0
@@ -82,6 +112,10 @@ otel:
   autoinstrumentPythonImage: ghcr.io/open-telemetry/opentelemetry-operator/autoinstrumentation-python:0.65b0
   autoinstrumentNodejsImage: ghcr.io/open-telemetry/opentelemetry-operator/autoinstrumentation-nodejs:0.78.0
   autoinstrumentJavaImage: ghcr.io/open-telemetry/opentelemetry-operator/autoinstrumentation-java:2
+  # Second copy of all signals into default.otel_* (read by LLM / tenancy /
+  # correlation / test scripts). SigNoz tables are the primary store.
+  rawClickhouseExport:
+    enabled: true
   # Kubernetes events -> logs pipeline (k8sobjects receiver on the gateway).
   k8sEvents:
     enabled: true

@@ -90,17 +90,17 @@ Audit/security logs (k8s audit, Entra/Okta sign-ins, KV access, **Argus access l
 
 **Test:** `helm lint`; `helm template` with dev values → no `argus123`, no `llm` Deployment, redaction processor present in all pipelines (grep); `scripts/test-redaction*.sh` extended with metrics + new patterns.
 
-## Phase 1 — Azure storage in chart
+## Phase 1 — Azure storage in chart ✅
 
-Implements §22 Phase 1 of [`azure/deploy-to-azure.md`](azure/deploy-to-azure.md):
+- `storage.cold.type`: `seaweedfs` (local) | `azure` (Blob, workload identity, SA `clickhouse`) | `none`. Prod = azure, dev/staging = none (override `ARGUS_COLD_TIER`).
+- ClickHouse policy **`tiered`** (volumes `default`/`cold`) — name SigNoz's retention code expects; legacy `tiered_hot_cold` kept. Azure `move_factor` 0.1 (spill to Blob at 90% hot).
+- StorageClass `argus-premium` (Premium_ZRS, Retain, expandable) for ClickHouse / Keeper / Pyroscope. Hot disk: dev 64Gi, staging 128Gi, prod 512Gi (`ARGUS_CH_DISK_SIZE`). Pyroscope hostPath PV now local-only.
+- Retention: `argus-retention` CronJob (6h) + Job per release, idempotent ALTERs on 36 SigNoz tables incl. ones SigNoz UI skips (`signoz_spans`, `durationSort`, `signoz_index_v2`, `*tag_attributes*`, `attributes_metadata` — hold attribute values). Git wins over UI changes. Rollup = SigNoz 30m aggregates (not 1h).
+- Logs use SigNoz per-row `_retention_days` columns → new defaults apply to new rows only.
+- Real envs: OTel `clickhouse` exporter off (`otel.rawClickhouseExport.enabled=false`) — no second PII copy in `default.otel_*`.
+- Separate UAMIs: KV sync (`ARGUS_KV_CLIENT_ID`) vs ClickHouse Blob (`ARGUS_CH_CLIENT_ID`, "Storage Blob Data Contributor", FIC subject `system:serviceaccount:<ns>:clickhouse`). Bad federation → ClickHouse fails to start (verified offline).
 
-- StorageClass `argus-premium` (Premium_ZRS, Retain, expandable).
-- ClickHouse `azure_cold` disk (`azure_blob_storage`, workload identity); keep policy name `tiered_hot_cold`.
-- ServiceAccount `clickhouse` with `azure.workload.identity/client-id`.
-- PVC sizes + retention TTLs from values (table above), per env.
-- `values-azure-{dev,staging,prod}.yaml` + helmfile `environments:`.
-
-**Test:** `helm template` per env renders `azure_cold`, no SeaweedFS; TTLs in rendered SQL match the table.
+**Test:** `scripts/test-chart-render.sh` (85 checks); `scripts/test-retention-render.sh` (real ClickHouse + SigNoz migrator: tables exist, TTLs, idempotent, cold move + delete).
 
 ## Phase 2 — Resource guardrails (shared nodes)
 

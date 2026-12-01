@@ -1,0 +1,19 @@
+{{- with .Values.storage.storageClass }}
+{{- if .create }}
+{{- $_ := required "storage.storageClass.name required when create=true" .name }}
+# Cluster-scoped. Retain: deleting a PVC keeps the disk (telemetry is evidence).
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: {{ .name }}
+  labels:
+    app.kubernetes.io/part-of: argus
+provisioner: disk.csi.azure.com
+parameters:
+  skuName: {{ .skuName }}
+  cachingMode: ReadOnly
+reclaimPolicy: Retain
+allowVolumeExpansion: true
+volumeBindingMode: WaitForFirstConsumer
+{{- end }}
+{{- end }}

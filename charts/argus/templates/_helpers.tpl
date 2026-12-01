@@ -49,3 +49,52 @@ ServiceNow Incident Table API URL (paging + correlation).
 {{- fail "paging/correlation enabled: set paging.servicenowUrl or paging.servicenowMock.enabled=true" -}}
 {{- end -}}
 {{- end -}}
+
+{{/* Pod template for argus-retention Job / CronJob. */}}
+{{- define "argus.retentionPod" -}}
+metadata:
+  labels:
+    app.kubernetes.io/name: argus-retention
+    app.kubernetes.io/part-of: argus
+spec:
+  restartPolicy: OnFailure
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 101
+    runAsGroup: 101
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: apply
+      image: {{ include "argus.image" (list . .Values.clickhouse.serverImage) }}
+      imagePullPolicy: IfNotPresent
+      command: ["/bin/bash", "/etc/argus-retention/apply.sh"]
+      env:
+        - name: CH_HOST
+          value: clickhouse-argus-clickhouse.{{ .Release.Namespace }}.svc.cluster.local
+        - name: CLICKHOUSE_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: argus-clickhouse-secret
+              key: CLICKHOUSE_PASSWORD
+      resources:
+        requests: {cpu: 10m, memory: 64Mi}
+        limits: {cpu: 200m, memory: 256Mi}
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
+      volumeMounts:
+        - name: cfg
+          mountPath: /etc/argus-retention
+        - name: tmp
+          mountPath: /tmp
+  volumes:
+    - name: cfg
+      configMap:
+        name: argus-retention
+    - name: tmp
+      emptyDir: {}
+{{- end }}

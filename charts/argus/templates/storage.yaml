@@ -1,4 +1,4 @@
-{{- if .Values.storage.s3Enabled }}
+{{- if eq .Values.storage.cold.type "seaweedfs" }}
 apiVersion: v1
 kind: ConfigMap
 metadata:

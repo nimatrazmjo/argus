@@ -1,0 +1,171 @@
+{{- if .Values.retention.enabled }}
+{{- /*
+Retention for SigNoz tables (signoz-otel-collector migrator schema, v0.144.x).
+Table/time-column list verified against a migrated ClickHouse 25.12; keep in
+sync on SigNoz upgrades (scripts/test-retention-render.sh checks it live).
+Includes tables SigNoz's own retention UI does not touch (signoz_spans,
+durationSort, signoz_index_v2, *tag_attributes*, attributes_metadata) — they
+hold attribute values, i.e. potential PII.
+*/ -}}
+{{- $r := .Values.retention }}
+{{- $coldType := .Values.storage.cold.type }}
+{{- range $sig := list "logs" "traces" "metrics" "metricsRollup" }}
+{{- $c := index $r $sig }}
+{{- if lt ($c.days | int) 1 }}
+{{- fail (printf "retention.%s.days must be >= 1" $sig) }}
+{{- end }}
+{{- if gt ($c.coldAfterDays | int) 0 }}
+{{- if eq $coldType "none" }}
+{{- fail (printf "retention.%s.coldAfterDays > 0 needs storage.cold.type != none" $sig) }}
+{{- end }}
+{{- if ge ($c.coldAfterDays | int) ($c.days | int) }}
+{{- fail (printf "retention.%s.coldAfterDays must be < days" $sig) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- /* signal -> list of [db, table, time expr, cold-eligible] */ -}}
+{{- $tables := dict
+  "traces" (list
+    (list "signoz_traces" "signoz_index_v3" "toDateTime(timestamp)" true)
+    (list "signoz_traces" "signoz_index_v2" "toDateTime(timestamp)" true)
+    (list "signoz_traces" "signoz_spans" "toDateTime(timestamp)" true)
+    (list "signoz_traces" "durationSort" "toDateTime(timestamp)" true)
+    (list "signoz_traces" "signoz_error_index_v2" "toDateTime(timestamp)" true)
+    (list "signoz_traces" "usage_explorer" "toDateTime(timestamp)" true)
+    (list "signoz_traces" "dependency_graph_minutes_v2" "toDateTime(timestamp)" true)
+    (list "signoz_traces" "trace_summary" "toDateTime(end)" true)
+    (list "signoz_traces" "traces_v3_resource" "toDateTime(seen_at_ts_bucket_start) + toIntervalSecond(1800)" true)
+    (list "signoz_traces" "span_attributes" "toDateTime(timestamp)" false)
+    (list "signoz_traces" "tag_attributes_v2" "toDateTime(unix_milli / 1000)" false)
+    (list "signoz_traces" "span_attributes_keys" "timestamp" false))
+  "logs" (list
+    (list "signoz_logs" "tag_attributes_v2" "toDateTime(unix_milli / 1000)" false)
+    (list "signoz_logs" "logs_attribute_keys" "timestamp" false)
+    (list "signoz_logs" "logs_resource_keys" "timestamp" false))
+  "metrics" (list
+    (list "signoz_metrics" "samples_v4" "toDateTime(unix_milli / 1000)" true)
+    (list "signoz_metrics" "samples_v4_agg_5m" "toDateTime(unix_milli / 1000)" true)
+    (list "signoz_metrics" "samples_v2" "toDateTime(timestamp_ms / 1000)" true)
+    (list "signoz_metrics" "exp_hist" "toDateTime(unix_milli / 1000)" true)
+    (list "signoz_metrics" "samples_v4_reduced_last_60s" "toDateTime(unix_milli / 1000)" true)
+    (list "signoz_metrics" "samples_v4_reduced_sum_60s" "toDateTime(unix_milli / 1000)" true)
+    (list "signoz_metrics" "samples_v4_reduced_last_5m" "toDateTime(unix_milli / 1000)" true)
+    (list "signoz_metrics" "samples_v4_reduced_sum_5m" "toDateTime(unix_milli / 1000)" true))
+  "metricsRollup" (list
+    (list "signoz_metrics" "samples_v4_agg_30m" "toDateTime(unix_milli / 1000)" true)
+    (list "signoz_metrics" "samples_v4_reduced_last_30m" "toDateTime(unix_milli / 1000)" true)
+    (list "signoz_metrics" "samples_v4_reduced_sum_30m" "toDateTime(unix_milli / 1000)" true)
+    (list "signoz_metrics" "time_series_v4" "toDateTime(unix_milli / 1000)" false)
+    (list "signoz_metrics" "time_series_v4_6hrs" "toDateTime(unix_milli / 1000)" false)
+    (list "signoz_metrics" "time_series_v4_1day" "toDateTime(unix_milli / 1000)" false)
+    (list "signoz_metrics" "time_series_v4_1week" "toDateTime(unix_milli / 1000)" false)
+    (list "signoz_metrics" "time_series_v4_reduced" "toDateTime(unix_milli / 1000)" false)
+    (list "signoz_metrics" "time_series_v4_reduced_1day" "toDateTime(unix_milli / 1000)" false)
+    (list "signoz_metrics" "metadata" "toDateTime(last_reported_unix_milli / 1000)" false)
+    (list "signoz_metadata" "attributes_metadata" "toDateTime(unix_milli / 1000)" false))
+}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: argus-retention
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: argus-retention
+    app.kubernetes.io/part-of: argus
+data:
+  # db <TAB> table <TAB> tiered(0/1) <TAB> TTL expression
+  tables.tsv: |
+    {{- range $sig := list "traces" "logs" "metrics" "metricsRollup" }}
+    {{- $c := index $r $sig }}
+    {{- $del := mul ($c.days | int) 86400 }}
+    {{- $mv := mul ($c.coldAfterDays | int) 86400 }}
+    {{- range $t := index $tables $sig }}
+    {{- $e := index $t 2 }}
+    {{- $tier := and (index $t 3) (gt $mv 0) }}
+    {{ index $t 0 }}	{{ index $t 1 }}	{{ ternary 1 0 $tier }}	{{ $e }} + toIntervalSecond({{ $del }}){{ if $tier }}, {{ $e }} + toIntervalSecond({{ $mv }}) TO VOLUME 'cold'{{ end }}
+    {{- end }}
+    {{- end }}
+    {{- /* logs: per-row retention columns (SigNoz custom retention schema) */}}
+    {{- $lc := gt ($r.logs.coldAfterDays | int) 0 }}
+    signoz_logs	logs_v2	{{ ternary 1 0 $lc }}	toDateTime(timestamp / 1000000000) + toIntervalDay(_retention_days){{ if $lc }}, toDateTime(timestamp / 1000000000) + toIntervalDay(_retention_days_cold) TO VOLUME 'cold'{{ end }}
+    signoz_logs	logs_v2_resource	{{ ternary 1 0 $lc }}	toDateTime(seen_at_ts_bucket_start) + toIntervalSecond(1800) + toIntervalDay(_retention_days){{ if $lc }}, toDateTime(seen_at_ts_bucket_start) + toIntervalSecond(1800) + toIntervalDay(_retention_days_cold) TO VOLUME 'cold'{{ end }}
+  # db <TAB> table <TAB> column <TAB> default (new rows; existing rows keep theirs)
+  columns.tsv: |
+    {{- range $t := list "logs_v2" "distributed_logs_v2" "logs_v2_resource" "distributed_logs_v2_resource" }}
+    signoz_logs	{{ $t }}	_retention_days	{{ $r.logs.days | int }}
+    signoz_logs	{{ $t }}	_retention_days_cold	{{ $r.logs.coldAfterDays | int }}
+    {{- end }}
+  apply.sh: |
+    #!/bin/bash
+    # Idempotent: ALTER only when the live TTL / default differs from desired.
+    set -uo pipefail
+    CH=(clickhouse-client --host "$CH_HOST" --port 9000 --user default --password "$CLICKHOUSE_PASSWORD" --format TSVRaw)
+    q() { "${CH[@]}" --query "$1"; }
+    norm() { tr -d ' ()' | sed -e 's/DELETE//g'; }
+    for _ in $(seq 1 60); do   # wait for SigNoz migrator
+      n=$(q "SELECT count() FROM system.tables WHERE (database, name) IN (('signoz_logs','logs_v2'),('signoz_traces','signoz_index_v3'),('signoz_metrics','samples_v4'))" 2>/dev/null || echo 0)
+      [ "$n" = 3 ] && break; echo "waiting for SigNoz tables ($n/3)"; sleep 10
+    done
+    fail=0; changed=0
+    while IFS=$'\t' read -r db t col val; do
+      [ -n "$db" ] || continue
+      cur=$(q "SELECT default_expression FROM system.columns WHERE database='$db' AND table='$t' AND name='$col'")
+      [ -z "$cur" ] && { echo "skip $db.$t.$col (missing)"; continue; }
+      [ "$cur" = "$val" ] && continue
+      echo "set $db.$t.$col DEFAULT $val (was $cur)"
+      q "ALTER TABLE $db.$t ON CLUSTER cluster MODIFY COLUMN $col UInt16 DEFAULT $val" >/dev/null || fail=1
+      changed=$((changed+1))
+    done < /etc/argus-retention/columns.tsv
+    while IFS=$'\t' read -r db t tier ttl; do
+      [ -n "$db" ] || continue
+      row=$(q "SELECT engine_full FROM system.tables WHERE database='$db' AND name='$t'")
+      [ -z "$row" ] && { echo "skip $db.$t (missing)"; continue; }
+      if [ "$tier" = 1 ] && ! grep -q "storage_policy = 'tiered'" <<<"$row"; then
+        echo "policy $db.$t -> tiered"
+        q "ALTER TABLE $db.$t ON CLUSTER cluster MODIFY SETTING storage_policy = 'tiered'" >/dev/null || { fail=1; continue; }
+        changed=$((changed+1))
+      fi
+      live=$(sed -n 's/.* TTL \(.*\) SETTINGS .*/\1/p' <<<"$row" | norm)
+      [ "$live" = "$(norm <<<"$ttl")" ] && continue
+      echo "ttl $db.$t -> $ttl"
+      q "ALTER TABLE $db.$t ON CLUSTER cluster MODIFY TTL $ttl" >/dev/null || fail=1
+      changed=$((changed+1))
+    done < /etc/argus-retention/tables.tsv
+    echo "retention: $changed change(s), fail=$fail"
+    exit $fail
+{{- $podSpec := include "argus.retentionPod" . }}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: argus-retention
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: argus-retention
+    app.kubernetes.io/part-of: argus
+spec:
+  schedule: {{ $r.schedule | quote }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 3
+      template:
+        {{- $podSpec | nindent 8 }}
+---
+# One run per release so retention changes apply on deploy.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: argus-retention-r{{ .Release.Revision }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: argus-retention
+    app.kubernetes.io/part-of: argus
+spec:
+  backoffLimit: 6
+  ttlSecondsAfterFinished: 86400
+  template:
+    {{- $podSpec | nindent 4 }}
+{{- end }}
