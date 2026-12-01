@@ -40,6 +40,13 @@ signoz:
   otelCollectorImage: signoz/signoz-otel-collector:v0.144.13
   # schema migrator retries while ClickHouse/keeper come up (slow clusters need many)
   migratorBackoffLimit: 30
+  # Root admin created at startup; also marks setup complete, which closes
+  # open self-signup (others join by invite). Password: argus-auth-secret
+  # SIGNOZ_ROOT_PASSWORD (>= 12 chars, upper, lower, digit, symbol).
+  rootUser:
+    enabled: false
+    email: ""
+  storage: 1Gi            # SigNoz sqlite (users, dashboards, alerts)
 
 # Secret source. No secret values live in this file.
 #   generate — chart creates random values on first install, reuses them on
@@ -66,6 +73,11 @@ secrets:
       jwtSecret: jwt-secret
       rumIngestToken: rum-ingest-token
       pagingWebhookToken: paging-webhook-token
+      keycloakAdminPassword: keycloak-admin-password
+      keycloakClientSecret: keycloak-client-secret
+      keycloakDbPassword: keycloak-db-password
+      oauth2CookieSecret: oauth2-cookie-secret     # exactly 32 chars
+      signozRootPassword: signoz-root-password     # upper+lower+digit+symbol, >= 12
 
 # Optional components
 llm:
@@ -158,12 +170,47 @@ beyla:
   image: grafana/beyla:2.2.4
 
 sso:
-  # Mock OIDC IdP with hardcoded demo users. Local only; real IdP = phase 3.
+  # gateway — demo sso_gateway (+ mockIdp) in front of SigNoz. Local only.
+  # okta    — Okta (SAML) -> Keycloak broker -> oauth2-proxy -> SigNoz.
+  #           Only members of okta.allowedGroups get past oauth2-proxy; they
+  #           then log in to SigNoz with their own invited account (per-user
+  #           roles + audit; SigNoz SSO needs a paid license).
+  mode: gateway
+  # Mock OIDC IdP with hardcoded demo users. Local only.
   mockIdp:
     enabled: false
+  # Public base URL; "" = https://<ingress.host>
+  publicUrl: ""
+  okta:
+    ssoUrl: ""               # Okta app "Identity Provider Single Sign-On URL"
+    issuer: ""               # Okta app "Identity Provider Issuer"
+    metadataUrl: ""          # Okta app IdP metadata URL (signing cert, auto-refreshed)
+    allowedGroups: []        # Okta group names allowed in (SAML attribute "groups")
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.1.4
+    db:
+      type: dev-file         # dev-file (local, single replica) | postgres
+      host: ""               # postgres: e.g. Azure Database for PostgreSQL (private endpoint)
+      port: 5432
+      database: keycloak
+      user: keycloak         # password: argus-auth-secret KC_DB_PASSWORD
+    resources:
+      requests: {cpu: 100m, memory: 512Mi}
+      limits: {cpu: "1", memory: 1Gi}
+  oauth2Proxy:
+    image: quay.io/oauth2-proxy/oauth2-proxy:v7.8.1
+    cookieExpire: 8h
+    cookieRefresh: 1h
 
 ingress:
-  # Routes to the SSO gateway. Keep off in real envs until phase 3 (real IdP).
+  # gateway mode: routes to the SSO gateway. okta mode: / -> oauth2-proxy,
+  # /auth/realms/argus + /auth/resources -> Keycloak (admin console not routed).
   enabled: false
   className: traefik      # per env: traefik-dev / traefik-prod
   host: argus.local
+  tlsSecret: ""           # "" = ingress controller default certificate
+
+# NetworkPolicy: SigNoz UI/API reachable only from pods in this namespace
+# (oauth2-proxy), so the ingress controller can't bypass the Okta gate.
+networkPolicy:
+  enabled: false

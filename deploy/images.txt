@@ -42,3 +42,7 @@ registry.k8s.io/kube-state-metrics/kube-state-metrics:v2.14.0
 # Continuous Profiling (Feature F010)
 grafana/pyroscope:1.7.1
 
+
+# Okta gate (sso.mode=okta)
+quay.io/keycloak/keycloak:26.1.4
+quay.io/oauth2-proxy/oauth2-proxy:v7.8.1

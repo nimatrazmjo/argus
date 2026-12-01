@@ -33,7 +33,11 @@ Usage: {{ include "argus.genSecret" (list $ "secret-name" "KEY") }}  -> base64
 {{- if and $existing $existing.data (hasKey $existing.data $key) -}}
 {{- index $existing.data $key -}}
 {{- else -}}
-{{- randAlphaNum 40 | b64enc -}}
+{{- $len := 40 -}}
+{{- $suffix := "" -}}
+{{- if gt (len .) 3 }}{{ $len = index . 3 }}{{ end -}}
+{{- if gt (len .) 4 }}{{ $suffix = index . 4 }}{{ end -}}
+{{- printf "%s%s" (randAlphaNum (int $len)) $suffix | b64enc -}}
 {{- end -}}
 {{- end -}}
 

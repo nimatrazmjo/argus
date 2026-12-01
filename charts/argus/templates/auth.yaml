@@ -1,0 +1,364 @@
+{{- if eq .Values.sso.mode "okta" }}
+{{- /*
+Okta (SAML) -> Keycloak realm "argus" (SAML broker, issues OIDC) -> oauth2-proxy
+(allows only sso.okta.allowedGroups) -> SigNoz. Keycloak sends users straight to
+Okta (no Keycloak login page); its admin console is not routed by the ingress.
+*/ -}}
+{{- $s := .Values.sso }}
+{{- $kc := $s.keycloak }}
+{{- $host := required "ingress.host required for sso.mode=okta" .Values.ingress.host }}
+{{- $pub := trimSuffix "/" ($s.publicUrl | default (printf "https://%s" $host)) }}
+{{- $ssoUrl := required "sso.okta.ssoUrl required" $s.okta.ssoUrl }}
+{{- $issuer := required "sso.okta.issuer required" $s.okta.issuer }}
+{{- $meta := required "sso.okta.metadataUrl required" $s.okta.metadataUrl }}
+{{- if not $s.okta.allowedGroups }}{{ fail "sso.okta.allowedGroups must list at least one Okta group" }}{{ end }}
+{{- if not (has $kc.db.type (list "dev-file" "postgres")) }}{{ fail "sso.keycloak.db.type must be dev-file|postgres" }}{{ end }}
+{{- $kcSvc := printf "http://argus-keycloak.%s.svc.cluster.local:8080/auth/realms/argus" .Release.Namespace }}
+{{- $userProfile := dict
+  "attributes" (list
+    (dict "name" "username" "multivalued" false
+          "validations" (dict "length" (dict "min" 1 "max" 255) "username-prohibited-characters" dict "up-username-not-idn-homograph" dict)
+          "permissions" (dict "view" (list "admin" "user") "edit" (list "admin")))
+    (dict "name" "email" "multivalued" false
+          "validations" (dict "email" dict "length" (dict "max" 255))
+          "permissions" (dict "view" (list "admin" "user") "edit" (list "admin")))
+    (dict "name" "firstName" "multivalued" false
+          "permissions" (dict "view" (list "admin" "user") "edit" (list "admin")))
+    (dict "name" "lastName" "multivalued" false
+          "permissions" (dict "view" (list "admin" "user") "edit" (list "admin")))
+    (dict "name" "groups" "multivalued" true
+          "permissions" (dict "view" (list "admin") "edit" (list "admin"))))
+}}
+{{- $realm := dict
+  "realm" "argus"
+  "enabled" true
+  "sslRequired" "external"
+  "registrationAllowed" false
+  "resetPasswordAllowed" false
+  "rememberMe" false
+  "loginWithEmailAllowed" false
+  "ssoSessionIdleTimeout" 1800
+  "ssoSessionMaxLifespan" 28800
+  "eventsEnabled" true
+  "eventsExpiration" 7776000
+  "eventsListeners" (list "jboss-logging")
+  "adminEventsEnabled" true
+  "adminEventsDetailsEnabled" false
+  "browserFlow" "argus browser"
+  "firstBrokerLoginFlow" "argus first broker login"
+  "components" (dict "org.keycloak.userprofile.UserProfileProvider" (list (dict
+      "providerId" "declarative-user-profile"
+      "subComponents" dict
+      "config" (dict "kc.user.profile.config" (list (toJson $userProfile))))))
+  "authenticationFlows" (list
+    (dict "alias" "argus browser" "description" "Straight to Okta" "providerId" "basic-flow" "topLevel" true "builtIn" false
+          "authenticationExecutions" (list
+            (dict "authenticator" "auth-cookie" "requirement" "ALTERNATIVE" "priority" 10 "authenticatorFlow" false "userSetupAllowed" false)
+            (dict "authenticator" "identity-provider-redirector" "authenticatorConfig" "okta-redirector" "requirement" "ALTERNATIVE" "priority" 20 "authenticatorFlow" false "userSetupAllowed" false)))
+    (dict "alias" "argus first broker login" "description" "Create user from Okta, no prompts" "providerId" "basic-flow" "topLevel" true "builtIn" false
+          "authenticationExecutions" (list
+            (dict "authenticator" "idp-create-user-if-unique" "authenticatorConfig" "create-unique" "requirement" "REQUIRED" "priority" 10 "authenticatorFlow" false "userSetupAllowed" false))))
+  "authenticatorConfig" (list
+    (dict "alias" "okta-redirector" "config" (dict "defaultProvider" "okta"))
+    (dict "alias" "create-unique" "config" (dict "require.password.update.after.registration" "false")))
+  "identityProviders" (list (dict
+    "alias" "okta" "displayName" "Okta" "providerId" "saml" "enabled" true
+    "trustEmail" true "storeToken" false "linkOnly" false
+    "firstBrokerLoginFlowAlias" "argus first broker login"
+    "config" (dict
+      "entityId" (printf "%s/auth/realms/argus" $pub)
+      "idpEntityId" $issuer
+      "singleSignOnServiceUrl" $ssoUrl
+      "metadataDescriptorUrl" $meta
+      "useMetadataDescriptorUrl" "true"
+      "nameIDPolicyFormat" "urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress"
+      "principalType" "SUBJECT"
+      "postBindingAuthnRequest" "true"
+      "postBindingResponse" "true"
+      "postBindingLogout" "true"
+      "validateSignature" "true"
+      "wantAssertionsSigned" "true"
+      "wantAuthnRequestsSigned" "false"
+      "allowedClockSkew" "30"
+      "syncMode" "FORCE")))
+  "identityProviderMappers" (list
+    (dict "name" "groups" "identityProviderAlias" "okta" "identityProviderMapper" "saml-user-attribute-idp-mapper"
+          "config" (dict "attribute.name" "groups" "user.attribute" "groups" "syncMode" "FORCE"))
+    (dict "name" "email" "identityProviderAlias" "okta" "identityProviderMapper" "saml-user-attribute-idp-mapper"
+          "config" (dict "attribute.name" "email" "user.attribute" "email" "syncMode" "FORCE"))
+    (dict "name" "firstName" "identityProviderAlias" "okta" "identityProviderMapper" "saml-user-attribute-idp-mapper"
+          "config" (dict "attribute.name" "firstName" "user.attribute" "firstName" "syncMode" "FORCE"))
+    (dict "name" "lastName" "identityProviderAlias" "okta" "identityProviderMapper" "saml-user-attribute-idp-mapper"
+          "config" (dict "attribute.name" "lastName" "user.attribute" "lastName" "syncMode" "FORCE")))
+  "clients" (list (dict
+    "clientId" "oauth2-proxy" "enabled" true "protocol" "openid-connect"
+    "publicClient" false "secret" "${KC_CLIENT_SECRET}"
+    "standardFlowEnabled" true "implicitFlowEnabled" false
+    "directAccessGrantsEnabled" false "serviceAccountsEnabled" false
+    "redirectUris" (list (printf "%s/oauth2/callback" $pub))
+    "webOrigins" list
+    "attributes" (dict "pkce.code.challenge.method" "S256" "post.logout.redirect.uris" (printf "%s/*" $pub))
+    "protocolMappers" (list (dict
+      "name" "groups" "protocol" "openid-connect" "protocolMapper" "oidc-usermodel-attribute-mapper"
+      "config" (dict "user.attribute" "groups" "claim.name" "groups" "multivalued" "true"
+                     "jsonType.label" "String" "id.token.claim" "true" "access.token.claim" "true"
+                     "userinfo.token.claim" "true")))))
+}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: argus-keycloak-realm
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: argus-keycloak
+    {{- include "argus.labels" . | nindent 4 }}
+data:
+  # Imported on first start only (existing realm is not overwritten).
+  # ${KC_CLIENT_SECRET} is substituted by Keycloak from the pod env.
+  argus-realm.json: |
+    {{- toPrettyJson $realm | nindent 4 }}
+---
+{{- if eq $kc.db.type "dev-file" }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: argus-keycloak-data
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: argus-keycloak
+    {{- include "argus.labels" . | nindent 4 }}
+spec:
+  {{- with .Values.storage.storageClass.name }}
+  storageClassName: {{ . }}
+  {{- end }}
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi
+---
+{{- end }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: argus-keycloak
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: argus-keycloak
+    {{- include "argus.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: argus-keycloak
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: argus-keycloak
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: argus-keycloak
+    {{- include "argus.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: argus-keycloak
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: argus-keycloak
+        {{- include "argus.labels" . | nindent 8 }}
+      annotations:
+        checksum/realm: {{ toJson $realm | sha256sum | trunc 16 }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: keycloak
+          image: {{ include "argus.image" (list $ $kc.image) }}
+          imagePullPolicy: IfNotPresent
+          args: ["start", "--import-realm"]
+          env:
+            - name: KC_HTTP_RELATIVE_PATH
+              value: /auth
+            - name: KC_HOSTNAME
+              value: {{ printf "%s/auth" $pub | quote }}
+            - name: KC_HOSTNAME_BACKCHANNEL_DYNAMIC
+              value: "true"
+            - name: KC_HTTP_ENABLED
+              value: "true"       # TLS ends at the ingress
+            - name: KC_PROXY_HEADERS
+              value: xforwarded
+            - name: KC_HEALTH_ENABLED
+              value: "true"
+            - name: KC_DB
+              value: {{ $kc.db.type }}
+            {{- if eq $kc.db.type "postgres" }}
+            - name: KC_DB_URL
+              # verify-full against the JVM trust store (Azure PG chains to DigiCert)
+              value: {{ printf "jdbc:postgresql://%s:%v/%s?sslmode=verify-full&sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory" (required "sso.keycloak.db.host required for postgres" $kc.db.host) $kc.db.port $kc.db.database | quote }}
+            - name: KC_DB_USERNAME
+              value: {{ $kc.db.user | quote }}
+            - name: KC_DB_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: argus-auth-secret, key: KC_DB_PASSWORD}
+            {{- end }}
+            - name: KC_BOOTSTRAP_ADMIN_USERNAME
+              value: argus-admin
+            - name: KC_BOOTSTRAP_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: argus-auth-secret, key: KC_ADMIN_PASSWORD}
+            - name: KC_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef: {name: argus-auth-secret, key: KC_CLIENT_SECRET}
+          ports:
+            - name: http
+              containerPort: 8080
+            - name: management
+              containerPort: 9000
+          startupProbe:
+            httpGet: {path: /auth/health/started, port: management}
+            periodSeconds: 5
+            failureThreshold: 120   # first start rebuilds the server (minutes)
+          readinessProbe:
+            httpGet: {path: /auth/health/ready, port: management}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /auth/health/live, port: management}
+            periodSeconds: 20
+            failureThreshold: 6
+          resources:
+            {{- toYaml $kc.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: realm
+              mountPath: /opt/keycloak/data/import
+              readOnly: true
+            {{- if eq $kc.db.type "dev-file" }}
+            - name: data
+              mountPath: /opt/keycloak/data/h2
+            {{- end }}
+      volumes:
+        - name: realm
+          configMap:
+            name: argus-keycloak-realm
+        {{- if eq $kc.db.type "dev-file" }}
+        - name: data
+          persistentVolumeClaim:
+            claimName: argus-keycloak-data
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: argus-oauth2-proxy
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: argus-oauth2-proxy
+    {{- include "argus.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: argus-oauth2-proxy
+  ports:
+    - name: http
+      port: 4180
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: argus-oauth2-proxy
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: argus-oauth2-proxy
+    {{- include "argus.labels" . | nindent 4 }}
+spec:
+  replicas: {{ ternary 2 1 (gt (int .Values.otel.gateway.replicas) 1) }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: argus-oauth2-proxy
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: argus-oauth2-proxy
+        {{- include "argus.labels" . | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: oauth2-proxy
+          image: {{ include "argus.image" (list $ $s.oauth2Proxy.image) }}
+          imagePullPolicy: IfNotPresent
+          args:
+            - --provider=oidc
+            - --oidc-issuer-url={{ $pub }}/auth/realms/argus
+            # Browser goes to the public URL; token/JWKS calls stay in-cluster.
+            - --skip-oidc-discovery=true
+            - --login-url={{ $pub }}/auth/realms/argus/protocol/openid-connect/auth
+            - --redeem-url={{ $kcSvc }}/protocol/openid-connect/token
+            - --oidc-jwks-url={{ $kcSvc }}/protocol/openid-connect/certs
+            - --client-id=oauth2-proxy
+            - --redirect-url={{ $pub }}/oauth2/callback
+            - --code-challenge-method=S256
+            - --oidc-groups-claim=groups
+            - --scope=openid email profile   # groups come from a mapper, not a scope
+            {{- range $s.okta.allowedGroups }}
+            - --allowed-group={{ . }}
+            {{- end }}
+            - --email-domain=*
+            - --upstream=http://signoz.{{ .Release.Namespace }}.svc.cluster.local:8080
+            - --http-address=0.0.0.0:4180
+            - --reverse-proxy=true
+            - --skip-provider-button=true
+            - --cookie-name=_argus
+            - --cookie-secure={{ hasPrefix "https://" $pub }}
+            - --cookie-samesite=lax
+            - --cookie-expire={{ $s.oauth2Proxy.cookieExpire }}
+            - --cookie-refresh={{ $s.oauth2Proxy.cookieRefresh }}
+            - --whitelist-domain={{ $host }}
+            - --request-logging=true   # who accessed what (per-user audit)
+            - --silence-ping-logging=true
+          env:
+            - name: OAUTH2_PROXY_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef: {name: argus-auth-secret, key: KC_CLIENT_SECRET}
+            - name: OAUTH2_PROXY_COOKIE_SECRET
+              valueFrom:
+                secretKeyRef: {name: argus-auth-secret, key: OAUTH2_COOKIE_SECRET}
+          ports:
+            - name: http
+              containerPort: 4180
+          readinessProbe:
+            httpGet: {path: /ready, port: http}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /ping, port: http}
+            periodSeconds: 20
+          resources:
+            requests: {cpu: 20m, memory: 32Mi}
+            limits: {cpu: 500m, memory: 128Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+{{- end }}

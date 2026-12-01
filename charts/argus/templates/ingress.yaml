@@ -1,4 +1,5 @@
 {{- if .Values.ingress.enabled }}
+{{- $okta := eq .Values.sso.mode "okta" }}
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -9,10 +10,40 @@ metadata:
     {{- include "argus.labels" . | nindent 4 }}
 spec:
   ingressClassName: {{ .Values.ingress.className }}
+  {{- with .Values.ingress.tlsSecret }}
+  tls:
+    - hosts: [{{ $.Values.ingress.host | quote }}]
+      secretName: {{ . }}
+  {{- end }}
   rules:
     - host: {{ .Values.ingress.host }}
       http:
         paths:
+          {{- if $okta }}
+          # Only the argus realm + static resources; /auth/admin and the master
+          # realm are not routed (reachable in-cluster only).
+          - path: /auth/realms/argus/
+            pathType: Prefix
+            backend:
+              service:
+                name: argus-keycloak
+                port:
+                  name: http
+          - path: /auth/resources/
+            pathType: Prefix
+            backend:
+              service:
+                name: argus-keycloak
+                port:
+                  name: http
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: argus-oauth2-proxy
+                port:
+                  name: http
+          {{- else }}
           - path: /
             pathType: Prefix
             backend:
@@ -20,4 +51,5 @@ spec:
                 name: argus-sso-gateway
                 port:
                   name: http-gateway
+          {{- end }}
 {{- end }}

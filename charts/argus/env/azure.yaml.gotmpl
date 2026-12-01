@@ -8,7 +8,15 @@ Required:
   ARGUS_KV_NAME           env Key Vault
   ARGUS_KV_TENANT_ID       Entra tenant id
   ARGUS_KV_CLIENT_ID       UAMI client id ("Key Vault Secrets User" on the vault)
+  ARGUS_OKTA_SSO_URL       Okta app "Identity Provider Single Sign-On URL"
+  ARGUS_OKTA_ISSUER        Okta app "Identity Provider Issuer"
+  ARGUS_OKTA_METADATA_URL  Okta app IdP metadata URL
+  ARGUS_OKTA_GROUPS        comma-separated Okta groups allowed into Argus
+  ARGUS_KC_DB_HOST         Keycloak PostgreSQL host (Azure PG, private endpoint)
+  ARGUS_SIGNOZ_ADMIN_EMAIL SigNoz root admin email (password: KV signoz-root-password)
 Optional:
+  ARGUS_INGRESS_TLS_SECRET TLS Secret for the ingress host (default: controller cert)
+  ARGUS_KC_DB_NAME / ARGUS_KC_DB_USER   default keycloak / keycloak
   ARGUS_CH_ALLOWED_CIDRS   comma-separated CIDRs allowed to log in to ClickHouse;
                            default ::/0 = all pods (Service is ClusterIP, in-cluster only)
   ARGUS_COLD_TIER          azure|none; default prod=azure, dev/staging=none
@@ -86,9 +94,10 @@ secrets:
     name: {{ requiredEnv "ARGUS_KV_NAME" | quote }}
     tenantId: {{ requiredEnv "ARGUS_KV_TENANT_ID" | quote }}
     clientId: {{ requiredEnv "ARGUS_KV_CLIENT_ID" | quote }}
-# Ingress stays off until phase 3 (real IdP); className/host pre-set for then.
+# Okta gate (sso.mode okta) in front of SigNoz.
 ingress:
-  enabled: false
+  enabled: true
+  tlsSecret: {{ env "ARGUS_INGRESS_TLS_SECRET" | quote }}
   {{- if hasKey $defaultClass $env }}
   className: {{ env "ARGUS_INGRESS_CLASS" | default (index $defaultClass $env) | quote }}
   {{- else }}
@@ -97,8 +106,29 @@ ingress:
   host: {{ requiredEnv "ARGUS_INGRESS_HOST" | quote }}
 # Off in real envs (docs/per-env-deployment-plan.md: D5, phase 3/4).
 sso:
+  mode: okta
   mockIdp:
     enabled: false
+  okta:
+    ssoUrl: {{ requiredEnv "ARGUS_OKTA_SSO_URL" | quote }}
+    issuer: {{ requiredEnv "ARGUS_OKTA_ISSUER" | quote }}
+    metadataUrl: {{ requiredEnv "ARGUS_OKTA_METADATA_URL" | quote }}
+    allowedGroups:
+    {{- range (requiredEnv "ARGUS_OKTA_GROUPS" | splitList ",") }}
+      - {{ trim . | quote }}
+    {{- end }}
+  keycloak:
+    db:
+      type: postgres
+      host: {{ requiredEnv "ARGUS_KC_DB_HOST" | quote }}
+      database: {{ env "ARGUS_KC_DB_NAME" | default "keycloak" | quote }}
+      user: {{ env "ARGUS_KC_DB_USER" | default "keycloak" | quote }}
+signoz:
+  rootUser:
+    enabled: true
+    email: {{ requiredEnv "ARGUS_SIGNOZ_ADMIN_EMAIL" | quote }}
+networkPolicy:
+  enabled: true
 llm:
   enabled: false
 rum:

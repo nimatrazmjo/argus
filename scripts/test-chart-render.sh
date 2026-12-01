@@ -7,6 +7,10 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 WORK="$(mktemp -d -t argus-render.XXXXXX)"
 trap 'rm -rf "$WORK"' EXIT
+# phase 3 (Okta gate) inputs shared by every real-env render
+export ARGUS_OKTA_SSO_URL=https://okta.test/app/x/sso/saml ARGUS_OKTA_ISSUER=http://www.okta.com/x \
+  ARGUS_OKTA_METADATA_URL=https://okta.test/app/x/sso/saml/metadata ARGUS_OKTA_GROUPS="argus-admins, argus-viewers" \
+  ARGUS_KC_DB_HOST=pg.test.postgres.database.azure.com ARGUS_SIGNOZ_ADMIN_EMAIL=admin@agency.test
 
 PASS=0
 ok()   { echo "  ok   $*"; PASS=$((PASS + 1)); }
@@ -53,7 +57,7 @@ for env in dev staging prod; do
     has "$out" "^  name: $c\$" && fail "$env: $c rendered" || true
   done
   ok "$env: llm/rum/paging/mock/correlation/mock-idp off"
-  has "$out" '^kind: Ingress' && fail "$env: ingress on before real IdP" || ok "$env: ingress off"
+  has "$out" "name: argus-sso-gateway\$" && fail "$env: demo sso gateway rendered" || ok "$env: no demo sso gateway"
   has "$out" '- 10.20.0.0/16' && ok "$env: ClickHouse networks from ARGUS_CH_ALLOWED_CIDRS" || fail "$env: CIDRs"
   has "$out" '"::/0"|- ::/0' && fail "$env: ::/0 despite ARGUS_CH_ALLOWED_CIDRS" || ok "$env: CIDR override replaces ::/0"
 done
@@ -109,6 +113,25 @@ ARGUS_CLUSTER_NAME=p ARGUS_INGRESS_HOST=h ARGUS_KV_NAME=k ARGUS_KV_TENANT_ID=t A
 [ "$(grep -c "kubernetes.azure.com/agentpool: argusdata" "$NP")" = 2 ] && has "$NP" "value: argus" && ok "prod: data pool nodeSelector + toleration (CH, keeper only)" || fail "data pool"
 helm template a charts/argus --set clickhouse.keeper.replicas=2 >/dev/null 2>&1 && fail "even keeper count should fail" || ok "even keeper count refused"
 helm template a charts/argus --set otel.gateway.resources.limits.memory=1G >/dev/null 2>&1 && fail "bad memory unit should fail" || ok "gateway memory unit enforced"
+
+echo "== access (phase 3)"
+for env in dev staging prod; do
+  out="$WORK/$env.yaml"
+  ing=$(awk "/^kind: Ingress/,/^---/" "$out" | grep -v "^ *#")
+  echo "$ing" | grep -q "name: argus-oauth2-proxy" && echo "$ing" | grep -q "path: /auth/realms/argus/" && ok "$env: ingress -> oauth2-proxy + argus realm" || fail "$env: ingress routes"
+  echo "$ing" | grep -qE "name: signoz\$|path: /auth/?\$|/auth/admin|realms/master" && fail "$env: ingress exposes SigNoz/Keycloak admin" || ok "$env: SigNoz + Keycloak admin not routed"
+  has "$out" "allowed-group=argus-viewers" && has "$out" "allowed-group=argus-admins" && ok "$env: Okta group gate" || fail "$env: groups"
+  has "$out" "name: SIGNOZ_USER_ROOT_ENABLED" && ok "$env: SigNoz root admin (signup closed)" || fail "$env: root user"
+  has "$out" "name: SIGNOZ_STATSREPORTER_ENABLED" && has "$out" "name: SIGNOZ_ANALYTICS_ENABLED" && ok "$env: SigNoz phone-home off" || fail "$env: analytics"
+  has "$out" "^kind: NetworkPolicy" && ok "$env: SigNoz NetworkPolicy" || fail "$env: netpol"
+  has "$out" "sslmode=verify-full" && ok "$env: Keycloak DB TLS verify-full" || fail "$env: kc db tls"
+  has "$out" "key: SIGNOZ_ROOT_PASSWORD }" && has "$out" "key: OAUTH2_COOKIE_SECRET }" && ok "$env: auth secrets from Key Vault" || fail "$env: auth secrets kv"
+  has "$out" "cookie-secure=true" && ok "$env: secure cookie" || fail "$env: cookie"
+done
+helm template a charts/argus --set sso.mode=bogus >/dev/null 2>&1 && fail "bad sso.mode should fail" || ok "bad sso.mode refused"
+helm template a charts/argus --set sso.mode=okta --set sso.okta.ssoUrl=a --set sso.okta.issuer=b --set sso.okta.metadataUrl=c >/dev/null 2>&1 && fail "okta without groups should fail" || ok "okta requires allowedGroups"
+( unset ARGUS_OKTA_GROUPS; ARGUS_CLUSTER_NAME=p ARGUS_INGRESS_HOST=h ARGUS_KV_NAME=k ARGUS_KV_TENANT_ID=t ARGUS_KV_CLIENT_ID=c ARGUS_BLOB_ACCOUNT=s ARGUS_CH_CLIENT_ID=x \
+  helmfile -e prod -l name=argus template --skip-deps >/dev/null 2>&1 ) && fail "prod without ARGUS_OKTA_GROUPS should fail" || ok "prod requires ARGUS_OKTA_GROUPS"
 
 echo "== local env"
 out="$WORK/default.yaml"

@@ -115,19 +115,18 @@ Audit/security logs (k8s audit, Entra/Okta sign-ins, KV access, **Argus access l
 
 **Needs:** prod ≥ 3 nodes (keeper hard anti-affinity) with ≥ 4 CPU / 16Gi free each for ClickHouse.
 
-## Phase 3 — Access (Okta → SigNoz)
+## Phase 3 — Access (Okta → SigNoz) ✅
 
-Assume Okta = SAML only until confirmed.
+- Okta is SAML-only → `sso.mode: okta`: Okta SAML → Keycloak realm `argus` (broker, straight redirect to Okta, no Keycloak login page) → oauth2-proxy (OIDC, PKCE, `--allowed-group` = Okta groups) → SigNoz.
+- SigNoz SAML/OIDC SSO needs a paid Enterprise license (verified in v0.145 source) → people pass the Okta gate, then log in to SigNoz with their own invited account (per-user roles + audit). Decision: free path, two logins.
+- SigNoz root admin from config (`ARGUS_SIGNOZ_ADMIN_EMAIL`, KV `signoz-root-password`) — also closes open self-signup. Analytics + stats reporter explicitly off (v0.145 keys; old env vars were no-ops).
+- Ingress (real envs on): `/` → oauth2-proxy, `/auth/realms/argus/` + `/auth/resources/` → Keycloak. Keycloak admin console + master realm not routed. NetworkPolicy: SigNoz only from its namespace.
+- Keycloak DB: Azure PostgreSQL (`ARGUS_KC_DB_HOST`, TLS verify-full); local = dev-file. Realm imported on first start only (later realm edits: admin console or delete realm). Single replica (logins pause during restart; existing sessions unaffected).
+- Secrets (KV): `keycloak-admin-password`, `keycloak-client-secret`, `keycloak-db-password`, `oauth2-cookie-secret` (32 chars), `signoz-root-password`.
+- Per-user access log in oauth2-proxy (email per request). Keycloak login/admin events on.
+- Okta team request: [`okta-app-request.md`](okta-app-request.md).
 
-- Keycloak (per env, in `argus-system`, own Postgres or KV-backed DB) as SAML SP to Okta, OIDC IdP to Argus.
-- oauth2-proxy in front of SigNoz + SSO gateway; ingress routes all UI through it. Remove port-forward-only access.
-- Okta: one app per env, **direct user assignment**, MFA required.
-- SigNoz roles: map to Keycloak groups (Admin = platform team, Viewer = rest).
-- Replace `idp_mock` / HS256 with OIDC JWKS (RS256) validation in `sso_gateway.py`.
-- Access log (oauth2-proxy + SigNoz audit) → Log Analytics.
-- If Okta supports OIDC: drop Keycloak, Okta → oauth2-proxy directly.
-
-**Test:** unassigned Okta user → denied; assigned Viewer → read-only; no route reaches SigNoz without auth (curl ingress without cookie → 302/401).
+**Test:** `scripts/test-chart-render.sh` (129 checks); `scripts/test-auth-flow.sh` (Keycloak + fake-Okta SAML realm + chart-rendered oauth2-proxy: no session → redirect, allowed group → 200, other group → 403, per-user log).
 
 ## Phase 4 — Alerting → Teams + email
 

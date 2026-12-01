@@ -7,11 +7,14 @@ metadata:
     app.kubernetes.io/name: signoz
     {{- include "argus.labels" . | nindent 4 }}
 spec:
+  {{- with .Values.storage.storageClass.name }}
+  storageClassName: {{ . }}
+  {{- end }}
   accessModes:
     - ReadWriteOnce
   resources:
     requests:
-      storage: 1Gi
+      storage: {{ .Values.signoz.storage }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -74,6 +77,20 @@ spec:
               value: "false"
             - name: SIGNOZ_TELEMETRY
               value: "false"
+            # v0.145 config keys: no usage analytics / stats leave the cluster
+            - name: SIGNOZ_ANALYTICS_ENABLED
+              value: "false"
+            - name: SIGNOZ_STATSREPORTER_ENABLED
+              value: "false"
+            {{- if .Values.signoz.rootUser.enabled }}
+            - name: SIGNOZ_USER_ROOT_ENABLED
+              value: "true"
+            - name: SIGNOZ_USER_ROOT_EMAIL
+              value: {{ required "signoz.rootUser.email required" .Values.signoz.rootUser.email | quote }}
+            - name: SIGNOZ_USER_ROOT_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: argus-auth-secret, key: SIGNOZ_ROOT_PASSWORD}
+            {{- end }}
           ports:
             - name: http
               containerPort: 8080

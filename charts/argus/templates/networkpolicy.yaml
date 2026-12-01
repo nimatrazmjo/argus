@@ -1,0 +1,19 @@
+{{- if .Values.networkPolicy.enabled }}
+# SigNoz UI/API only from pods in this namespace (oauth2-proxy, alert sync,
+# retention). The ingress controller reaches oauth2-proxy, never SigNoz.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: argus-signoz-namespace-only
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "argus.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: signoz
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {}
+{{- end }}
