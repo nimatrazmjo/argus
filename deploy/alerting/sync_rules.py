@@ -1,128 +1,153 @@
 #!/usr/bin/env python3
 """
-deploy/alerting/sync_rules.py — High-performance declarative rule sync controller
-Runs inside cluster with direct access to SigNoz API.
+deploy/alerting/sync_rules.py — Declarative SigNoz alert sync (channels + rules).
+
+Runs in-cluster as the argus-alert-sync Job (or locally against a port-forward).
+Idempotent: channels/rules are created or updated by name; rules labelled
+managed_by=argus-sync that are no longer in the rules file are deleted.
+
+Env:
+  SIGNOZ_HOST            default http://signoz.argus-system.svc.cluster.local:8080
+  SIGNOZ_ADMIN_EMAIL     SigNoz admin (root user in real envs)
+  SIGNOZ_ADMIN_PASSWORD
+  RULES_PATH             rules JSON ({"rules": [...]})
+  TEAMS_WEBHOOK_URL      Teams Workflows webhook; empty = no Teams channel
+  ALERT_EMAILS           comma-separated recipients; empty = no email channel
+  WAIT_SECONDS           wait for SigNoz API (default 600)
+  TEST_CHANNELS          1 = send a test notification through each channel
 """
-import urllib.request
+import json
+import os
+import sys
+import time
 import urllib.error
 import urllib.parse
-import json
-import sys
-import os
+import urllib.request
 
+SIGNOZ_HOST = os.environ.get("SIGNOZ_HOST", "http://signoz.argus-system.svc.cluster.local:8080").rstrip("/")
 ADMIN_EMAIL = os.environ.get("SIGNOZ_ADMIN_EMAIL", "admin@argus.internal")
 ADMIN_PASSWORD = os.environ.get("SIGNOZ_ADMIN_PASSWORD", "ArgusAdminPassword123!")
-SIGNOZ_HOST = os.environ.get("SIGNOZ_HOST", "http://signoz.argus-system.svc.cluster.local:8080")
 RULES_PATH = os.environ.get("RULES_PATH", "/tmp/alerting/rules.json")
+TEAMS_URL = os.environ.get("TEAMS_WEBHOOK_URL", "").strip()
+EMAILS = [e.strip() for e in os.environ.get("ALERT_EMAILS", "").split(",") if e.strip()]
+WAIT_SECONDS = int(os.environ.get("WAIT_SECONDS", "600"))
+TEST_CHANNELS = os.environ.get("TEST_CHANNELS", "") == "1"
+MANAGED = ("managed_by", "argus-sync")
+TEAMS, EMAIL = "argus-teams", "argus-email"
 
-def request(url, method="GET", data=None, token=None, timeout=45):
+
+def request(path, method="GET", data=None, token=None, timeout=60):
+    """Retry while SigNoz's per-org alertmanager is still starting (fresh install)."""
+    deadline = time.time() + 180
+    while True:
+        try:
+            return _request(path, method, data, token, timeout)
+        except urllib.error.HTTPError as e:
+            if getattr(e, "argus_body", "").find("alertmanager_not_found") < 0 or time.time() > deadline:
+                raise
+            print(f"alertmanager not ready, retrying {method} {path}", file=sys.stderr)
+            time.sleep(10)
+
+
+def _request(path, method="GET", data=None, token=None, timeout=60):
     headers = {"Content-Type": "application/json"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
-    body = json.dumps(data).encode("utf-8") if data is not None else None
-    req = urllib.request.Request(url, data=body, headers=headers, method=method)
+    body = json.dumps(data).encode() if data is not None else None
+    req = urllib.request.Request(SIGNOZ_HOST + path, data=body, headers=headers, method=method)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            content = resp.read().decode("utf-8")
+            content = resp.read().decode()
             return json.loads(content) if content.strip() else {}
     except urllib.error.HTTPError as e:
-        err_msg = e.read().decode("utf-8")
-        print(f"HTTPError {e.code} on {method} {url}: {err_msg}", file=sys.stderr)
+        # never echo the request body: it may hold the webhook URL / password
+        e.argus_body = e.read().decode()
+        print(f"HTTP {e.code} on {method} {path}: {e.argus_body[:500]}", file=sys.stderr)
         raise
 
-def main():
-    print("=" * 65)
-    print("       ARGUS DECLARATIVE ALERT RULES SYNC CONTROLLER (PYTHON)   ")
-    print("=" * 65)
 
-    if "RULES_JSON_STRING" in os.environ and os.environ["RULES_JSON_STRING"].strip():
-        rules_doc = json.loads(os.environ["RULES_JSON_STRING"])
-        print("--> Loaded declarative rule definitions from RULES_JSON_STRING env var")
-    elif os.path.exists(RULES_PATH):
-        with open(RULES_PATH, "r") as f:
-            rules_doc = json.load(f)
-        print(f"--> Loaded declarative rule definitions from {RULES_PATH}")
-    elif len(sys.argv) > 1 and os.path.exists(sys.argv[1]):
-        with open(sys.argv[1], "r") as f:
-            rules_doc = json.load(f)
-        print(f"--> Loaded declarative rule definitions from {sys.argv[1]}")
-    else:
-        print(f"ERROR: No rules definition found in env var or {RULES_PATH}", file=sys.stderr)
-        sys.exit(1)
-    rules_list = rules_doc.get("rules", [])
+def wait_ready():
+    deadline = time.time() + WAIT_SECONDS
+    while True:
+        try:
+            request("/api/v1/version", timeout=5)
+            return
+        except Exception:  # noqa: BLE001 - any failure means not ready yet
+            if time.time() > deadline:
+                sys.exit(f"SigNoz not reachable at {SIGNOZ_HOST} after {WAIT_SECONDS}s")
+            time.sleep(5)
 
-    # 1. Fetch Org ID
-    print("--> Authenticating with SigNoz API...")
-    context_url = f"{SIGNOZ_HOST}/api/v2/sessions/context?email={urllib.parse.quote(ADMIN_EMAIL)}"
-    ctx_resp = request(context_url)
-    orgs = ctx_resp.get("data", {}).get("orgs", [])
+
+def login():
+    ctx = request(f"/api/v2/sessions/context?email={urllib.parse.quote(ADMIN_EMAIL)}")
+    orgs = ctx.get("data", {}).get("orgs", [])
     if not orgs:
-        print("ERROR: No orgs found in session context", file=sys.stderr)
-        sys.exit(1)
-    org_id = orgs[0]["id"]
-
-    # 2. Login
-    login_url = f"{SIGNOZ_HOST}/api/v2/sessions/email_password"
-    login_payload = {"email": ADMIN_EMAIL, "password": ADMIN_PASSWORD, "orgId": org_id}
-    login_resp = request(login_url, method="POST", data=login_payload)
-    token = login_resp.get("data", {}).get("accessToken")
+        sys.exit("no SigNoz org for admin email (root user not created?)")
+    resp = request("/api/v2/sessions/email_password", "POST",
+                   {"email": ADMIN_EMAIL, "password": ADMIN_PASSWORD, "orgId": orgs[0]["id"]})
+    token = resp.get("data", {}).get("accessToken")
     if not token:
-        print("ERROR: Failed to acquire access token", file=sys.stderr)
-        sys.exit(1)
-    print(f"    Authenticated as {ADMIN_EMAIL} (Org ID: {org_id})")
+        sys.exit("login failed")
+    return token
 
-    # 2.5 Ensure default notification channel exists
-    print("--> Checking notification channels...")
-    channels_url = f"{SIGNOZ_HOST}/api/v1/channels"
-    channels_resp = request(channels_url, token=token)
-    channels_list = channels_resp.get("data", [])
-    channel_names = {c.get("name") for c in channels_list if "name" in c}
-    if "argus-default-webhook" not in channel_names:
-        print("    Creating default notification channel [argus-default-webhook]...")
-        channel_payload = {
-            "name": "argus-default-webhook",
-            "webhook_configs": [
-                {
-                    "send_resolved": True,
-                    "url": "http://argus-sample-service.argus-system.svc.cluster.local:8080/api/alerts"
-                }
-            ]
-        }
-        request(channels_url, method="POST", data=channel_payload, token=token)
-        print("    -> Default notification channel created successfully.")
-    else:
-        print("    Default notification channel [argus-default-webhook] is active.")
 
-    # 3. Fetch existing rules via v2 API
-    rules_url = f"{SIGNOZ_HOST}/api/v2/rules"
-    existing_resp = request(rules_url, token=token)
-    data_field = existing_resp.get("data", [])
-    existing_rules = data_field if isinstance(data_field, list) else data_field.get("rules", [])
-    existing_by_name = {r.get("alert"): r for r in existing_rules if "alert" in r}
-    print(f"--> Found {len(existing_rules)} existing rules in SigNoz engine")
-
-    # 4. Synchronize rules idempotently
-    print("--> Synchronizing declarative alert rules...")
-    synced_ids = []
-    for rule in rules_list:
-        alert_name = rule["alert"]
-        if alert_name in existing_by_name:
-            existing_id = existing_by_name[alert_name]["id"]
-            print(f"    Updating existing rule [{alert_name}] (ID: {existing_id})...")
-            update_url = f"{SIGNOZ_HOST}/api/v2/rules/{existing_id}"
-            request(update_url, method="PUT", data=rule, token=token, timeout=60)
-            print(f"      -> Successfully updated [{alert_name}]")
-            synced_ids.append(existing_id)
+def sync_channels(token):
+    want = {}
+    if TEAMS_URL:
+        want[TEAMS] = {"name": TEAMS, "msteamsv2_configs": [{"webhook_url": TEAMS_URL, "send_resolved": True}]}
+    if EMAILS:
+        want[EMAIL] = {"name": EMAIL, "email_configs": [{"to": ",".join(EMAILS), "send_resolved": True}]}
+    existing = {c.get("name"): c for c in request("/api/v1/channels", token=token).get("data", []) or []}
+    for name, payload in want.items():
+        if name in existing:
+            request(f"/api/v1/channels/{existing[name]['id']}", "PUT", payload, token)
+            print(f"channel {name}: updated")
         else:
-            print(f"    Creating new rule [{alert_name}]...")
-            create_resp = request(rules_url, method="POST", data=rule, token=token, timeout=60)
-            new_id = create_resp.get("data", {}).get("id")
-            print(f"      -> Successfully created [{alert_name}] (ID: {new_id})")
-            synced_ids.append(new_id)
+            request("/api/v1/channels", "POST", payload, token)
+            print(f"channel {name}: created")
+        if TEST_CHANNELS:
+            request("/api/v1/channels/test", "POST", payload, token)
+            print(f"channel {name}: test notification sent")
+    for name in (TEAMS, EMAIL):
+        if name in existing and name not in want:
+            request(f"/api/v1/channels/{existing[name]['id']}", "DELETE", token=token)
+            print(f"channel {name}: deleted (not configured)")
+    return set(want)
 
-    print("=" * 65)
-    print(f"SUCCESS: Synchronized {len(synced_ids)} rules into SigNoz engine.")
-    print("=" * 65)
+
+def sync_rules(token, channels):
+    with open(RULES_PATH) as f:
+        rules = json.load(f).get("rules", [])
+    for r in rules:  # route only to channels that exist in this env
+        for t in r.get("condition", {}).get("thresholds", {}).get("spec", []):
+            t["channels"] = [c for c in t.get("channels", []) if c in channels]
+        r.setdefault("labels", {})[MANAGED[0]] = MANAGED[1]
+    data = request("/api/v2/rules", token=token).get("data", [])
+    existing = data if isinstance(data, list) else data.get("rules", [])
+    by_name = {r.get("alert"): r for r in existing}
+    for r in rules:
+        name = r["alert"]
+        if name in by_name:
+            request(f"/api/v2/rules/{by_name[name]['id']}", "PUT", r, token)
+            print(f"rule {name}: updated")
+        else:
+            request("/api/v2/rules", "POST", r, token)
+            print(f"rule {name}: created")
+    wanted = {r["alert"] for r in rules}
+    for name, r in by_name.items():
+        if (r.get("labels") or {}).get(MANAGED[0]) == MANAGED[1] and name not in wanted:
+            request(f"/api/v2/rules/{r['id']}", "DELETE", token=token)
+            print(f"rule {name}: deleted (removed from pack)")
+    return len(rules)
+
+
+def main():
+    wait_ready()
+    token = login()
+    channels = sync_channels(token)
+    n = sync_rules(token, channels)
+    print(f"SUCCESS: {n} rules, channels={sorted(channels) or 'none'}")
+
 
 if __name__ == "__main__":
     main()

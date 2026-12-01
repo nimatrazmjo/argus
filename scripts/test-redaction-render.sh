@@ -74,7 +74,9 @@ post logs '{"resourceLogs":[{"resource":'"$RES"',"scopeLogs":[{"logRecords":[{"t
 post traces '{"resourceSpans":[{"resource":'"$RES"',"scopeSpans":[{"spans":[{"traceId":"5b8efff798038103d269b633813fc60c","spanId":"eee19b7ec3c1b174","name":"GET","kind":2,"startTimeUnixNano":"'"$NOW"'","endTimeUnixNano":"'"$NOW"'",
   "attributes":[{"key":"http.url","value":{"stringValue":"/x?email=z@y.com&ssn=123-45-6789"}},{"key":"card","value":{"stringValue":"4111-1111-1111-1111"}}]}]}]}]}'
 
-sleep 3
+for _ in $(seq 1 30); do   # wait until all 3 signals are flushed (slow hosts)
+  [ "$(docker logs "$NAME" 2>&1 | grep -c "k8s.cluster.name: Str(test-cluster)")" -ge 3 ] && break; sleep 1
+done
 OUT="$(docker logs "$NAME" 2>&1 | grep -v 'parser_collection.go')"
 
 # 4. Assert

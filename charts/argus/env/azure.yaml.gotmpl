@@ -14,9 +14,13 @@ Required:
   ARGUS_OKTA_GROUPS        comma-separated Okta groups allowed into Argus
   ARGUS_KC_DB_HOST         Keycloak PostgreSQL host (Azure PG, private endpoint)
   ARGUS_SIGNOZ_ADMIN_EMAIL SigNoz root admin email (password: KV signoz-root-password)
+  ARGUS_ALERT_EMAILS       comma-separated alert recipients (critical alerts)
+  ARGUS_SMTP_HOST / ARGUS_SMTP_FROM   SMTP relay host, sender address
 Optional:
   ARGUS_INGRESS_TLS_SECRET TLS Secret for the ingress host (default: controller cert)
   ARGUS_KC_DB_NAME / ARGUS_KC_DB_USER   default keycloak / keycloak
+  ARGUS_SMTP_PORT / ARGUS_SMTP_USER   default 587 / "" (no auth)
+  ARGUS_NODE_EXPORTER_PORT default 9100 (change if the node port is taken)
   ARGUS_CH_ALLOWED_CIDRS   comma-separated CIDRs allowed to log in to ClickHouse;
                            default ::/0 = all pods (Service is ClusterIP, in-cluster only)
   ARGUS_COLD_TIER          azure|none; default prod=azure, dev/staging=none
@@ -181,3 +185,22 @@ retention:
   {{- $coldAfter := ternary (index $v 1) 0 (ne $cold "none") }}
   {{ $sig }}: {days: {{ index $v 0 }}, coldAfterDays: {{ $coldAfter }}}
   {{- end }}
+# Alerts -> Teams (warning + critical) and email (critical); same recipients in every env.
+alerting:
+  sync:
+    enabled: true
+  teams:
+    enabled: true          # KV teams-webhook-url
+  email:
+    to:
+    {{- range (requiredEnv "ARGUS_ALERT_EMAILS" | splitList ",") }}
+      - {{ trim . | quote }}
+    {{- end }}
+    smtp:
+      host: {{ requiredEnv "ARGUS_SMTP_HOST" | quote }}
+      port: {{ env "ARGUS_SMTP_PORT" | default "587" }}
+      from: {{ requiredEnv "ARGUS_SMTP_FROM" | quote }}
+      username: {{ env "ARGUS_SMTP_USER" | quote }}   # "" = no auth; password: KV smtp-password
+      requireTls: true
+infra:
+  nodeExporterPort: {{ env "ARGUS_NODE_EXPORTER_PORT" | default "9100" }}

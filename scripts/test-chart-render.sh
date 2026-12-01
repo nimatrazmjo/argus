@@ -10,7 +10,8 @@ trap 'rm -rf "$WORK"' EXIT
 # phase 3 (Okta gate) inputs shared by every real-env render
 export ARGUS_OKTA_SSO_URL=https://okta.test/app/x/sso/saml ARGUS_OKTA_ISSUER=http://www.okta.com/x \
   ARGUS_OKTA_METADATA_URL=https://okta.test/app/x/sso/saml/metadata ARGUS_OKTA_GROUPS="argus-admins, argus-viewers" \
-  ARGUS_KC_DB_HOST=pg.test.postgres.database.azure.com ARGUS_SIGNOZ_ADMIN_EMAIL=admin@agency.test
+  ARGUS_KC_DB_HOST=pg.test.postgres.database.azure.com ARGUS_SIGNOZ_ADMIN_EMAIL=admin@agency.test \
+  ARGUS_ALERT_EMAILS="ops@agency.test, oncall@agency.test" ARGUS_SMTP_HOST=smtp.agency.test ARGUS_SMTP_FROM=argus@agency.test ARGUS_SMTP_USER=argus
 
 PASS=0
 ok()   { echo "  ok   $*"; PASS=$((PASS + 1)); }
@@ -103,7 +104,7 @@ has "$P" "<host>chi-argus-clickhouse-argus-cluster-0-1</host>" && has "$P" "<int
 [ "$(grep -c "pdbMaxUnavailable: 1" "$P")" = 2 ] && ok "prod: operator PDBs maxUnavailable 1" || fail "prod pdb"
 awk "/- name: clickhouse\$/{p=1} p&&/resources:/{for(i=0;i<7;i++){getline; print}; exit}" "$P" | tr -d " \n" | grep -q "limits:cpu:\"4\"memory:16Girequests:cpu:\"4\"memory:16Gi" && ok "prod: ClickHouse Guaranteed 4 CPU / 16Gi" || fail "prod CH resources"
 [ "$(grep -c "requiredDuringSchedulingIgnoredDuringExecution" "$P")" -ge 3 ] && ok "prod: hard node anti-affinity (CH, keeper, gateway)" || fail "prod anti-affinity"
-has "$P" "preemptionPolicy: Never" && [ "$(grep -c "priorityClassName: argus-critical" "$P")" = 3 ] && ok "prod: non-preempting PriorityClass on 3 workloads" || fail "prod priority"
+has "$P" "preemptionPolicy: Never" && [ "$(grep -c "priorityClassName: argus-critical" "$P")" = 4 ] && ok "prod: non-preempting PriorityClass on 4 workloads (CH, keeper, gateway, cluster collector)" || fail "prod priority"
 has "$P" "mode: statefulset" && has "$P" "storage: file_storage/queue" && ok "prod: gateway persistent queue" || fail "prod gateway queue"
 has "$P" "default/max_memory_usage: \"4294967296\"" && ok "prod: per-query memory cap" || fail "prod query cap"
 has "$D" "^          replicasCount: 1\$" && ! has "$D" "requiredDuringScheduling" && ok "dev: single replica, soft anti-affinity" || fail "dev HA"
@@ -132,6 +133,27 @@ helm template a charts/argus --set sso.mode=bogus >/dev/null 2>&1 && fail "bad s
 helm template a charts/argus --set sso.mode=okta --set sso.okta.ssoUrl=a --set sso.okta.issuer=b --set sso.okta.metadataUrl=c >/dev/null 2>&1 && fail "okta without groups should fail" || ok "okta requires allowedGroups"
 ( unset ARGUS_OKTA_GROUPS; ARGUS_CLUSTER_NAME=p ARGUS_INGRESS_HOST=h ARGUS_KV_NAME=k ARGUS_KV_TENANT_ID=t ARGUS_KV_CLIENT_ID=c ARGUS_BLOB_ACCOUNT=s ARGUS_CH_CLIENT_ID=x \
   helmfile -e prod -l name=argus template --skip-deps >/dev/null 2>&1 ) && fail "prod without ARGUS_OKTA_GROUPS should fail" || ok "prod requires ARGUS_OKTA_GROUPS"
+
+echo "== alerting + collectors (phase 4)"
+gwcfg() { awk "/^  name: argus-gateway\$/,/^---/" "$1"; }
+clcfg() { awk "/^  name: argus-cluster\$/,/^---/" "$1"; }
+for env in default dev staging prod; do
+  out="$WORK/$env.yaml"
+  gwcfg "$out" | grep -qE "kube-state-metrics|k8sobjects" && fail "$env: cluster-scoped receivers on scaled gateway" || ok "$env: gateway has no cluster-scoped receivers"
+  clcfg "$out" | grep -q "replicas: 1" && clcfg "$out" | grep -q "job_name: kube-state-metrics" && clcfg "$out" | grep -q "k8sobjects:" && ok "$env: single cluster collector (KSM, events, gateway metrics)" || fail "$env: cluster collector"
+  has "$out" "receivers: \[kubeletstats, prometheus/node-exporter\]" && ok "$env: node-exporter scraped per node" || fail "$env: node-exporter"
+done
+for env in dev staging prod; do
+  out="$WORK/$env.yaml"
+  has "$out" "name: argus-alert-sync-r" && ok "$env: alert sync Job" || fail "$env: alert sync"
+  has "$out" "SMTP__SMARTHOST" && has "$out" "SMTP__AUTH__PASSWORD" && ok "$env: SigNoz SMTP + auth" || fail "$env: smtp"
+  has "$out" "key: TEAMS_WEBHOOK_URL }" && has "$out" "key: SMTP_PASSWORD }" && ok "$env: Teams URL + SMTP password from Key Vault" || fail "$env: alerting kv"
+  has "$out" "value: \"ops@agency.test,oncall@agency.test\"" && ok "$env: recipients" || fail "$env: recipients"
+done
+python3 -I -c "import json,sys; d=json.load(open(sys.argv[1])); assert all(t[\"channels\"]==([\"argus-teams\"] if t[\"name\"]==\"warning\" else [\"argus-teams\",\"argus-email\"]) for r in d[\"rules\"] for t in r[\"condition\"][\"thresholds\"][\"spec\"])" deploy/alerting/baseline-rules.json && ok "rule pack: warning -> Teams, critical -> Teams + email" || fail "rule routing"
+has deploy/alerting/baseline-rules.json "or vector\(" && fail "rule pack has always-firing query" || ok "rule pack: no always-firing queries"
+helm template a charts/argus --set alerting.sync.enabled=true >/dev/null 2>&1 && fail "sync without root user should fail" || ok "alert sync requires root user"
+helm template a charts/argus --set alerting.sync.enabled=true --set signoz.rootUser.enabled=true --set signoz.rootUser.email=a@b.c --set "alerting.email.to={x@y.z}" >/dev/null 2>&1 && fail "emails without SMTP should fail" || ok "email recipients require SMTP host"
 
 echo "== local env"
 out="$WORK/default.yaml"

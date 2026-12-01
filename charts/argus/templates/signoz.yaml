@@ -82,6 +82,24 @@ spec:
               value: "false"
             - name: SIGNOZ_STATSREPORTER_ENABLED
               value: "false"
+            {{- with .Values.alerting.email.smtp }}
+            {{- if .host }}
+            # email channel: SigNoz alertmanager SMTP (v0.145 keys)
+            - name: SIGNOZ_ALERTMANAGER_SIGNOZ_GLOBAL_SMTP__SMARTHOST
+              value: {{ printf "%s:%v" .host .port | quote }}
+            - name: SIGNOZ_ALERTMANAGER_SIGNOZ_GLOBAL_SMTP__FROM
+              value: {{ required "alerting.email.smtp.from required" .from | quote }}
+            - name: SIGNOZ_ALERTMANAGER_SIGNOZ_GLOBAL_SMTP__REQUIRE__TLS
+              value: {{ .requireTls | quote }}
+            {{- if .username }}
+            - name: SIGNOZ_ALERTMANAGER_SIGNOZ_GLOBAL_SMTP__AUTH__USERNAME
+              value: {{ .username | quote }}
+            - name: SIGNOZ_ALERTMANAGER_SIGNOZ_GLOBAL_SMTP__AUTH__PASSWORD
+              valueFrom:
+                secretKeyRef: {name: argus-alerting-secret, key: SMTP_PASSWORD}
+            {{- end }}
+            {{- end }}
+            {{- end }}
             {{- if .Values.signoz.rootUser.enabled }}
             - name: SIGNOZ_USER_ROOT_ENABLED
               value: "true"

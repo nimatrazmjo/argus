@@ -78,6 +78,8 @@ secrets:
       keycloakDbPassword: keycloak-db-password
       oauth2CookieSecret: oauth2-cookie-secret     # exactly 32 chars
       signozRootPassword: signoz-root-password     # upper+lower+digit+symbol, >= 12
+      teamsWebhookUrl: teams-webhook-url           # Teams Workflows webhook URL
+      smtpPassword: smtp-password
 
 # Optional components
 llm:
@@ -142,6 +144,7 @@ retention:
 infra:
   kubeStateMetricsImage: registry.k8s.io/kube-state-metrics/kube-state-metrics:v2.14.0
   nodeExporterImage: quay.io/prometheus/node-exporter:v1.8.2
+  nodeExporterPort: 9100   # hostNetwork; change if the node already uses it (e.g. Azure Monitor)
 
 otel:
   collectorImage: otel/opentelemetry-collector-contrib:0.160.0
@@ -214,3 +217,22 @@ ingress:
 # (oauth2-proxy), so the ingress controller can't bypass the Okta gate.
 networkPolicy:
   enabled: false
+
+# Alerting: SigNoz alert engine -> Teams (Workflows webhook) + email (SMTP).
+# argus-alert-sync Job (per release) creates channels + the baseline rule pack
+# (deploy/alerting/rules.json) via the SigNoz API as the root admin, so it
+# needs signoz.rootUser.enabled. Routing: warning -> Teams, critical -> Teams + email.
+# Secrets in argus-alerting-secret: TEAMS_WEBHOOK_URL, SMTP_PASSWORD.
+alerting:
+  sync:
+    enabled: false
+  teams:
+    enabled: false
+  email:
+    to: []                # recipients
+    smtp:
+      host: ""
+      port: 587
+      from: ""
+      username: ""        # "" = no SMTP auth
+      requireTls: true

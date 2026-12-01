@@ -1,0 +1,648 @@
+{
+  "rules": [
+    {
+      "alert": "K8sPodCrashLooping",
+      "ruleType": "promql_rule",
+      "alertType": "METRIC_BASED_ALERT",
+      "condition": {
+        "thresholds": {
+          "kind": "basic",
+          "spec": [
+            {
+              "name": "warning",
+              "target": 0,
+              "matchType": "all_the_times",
+              "op": "above",
+              "channels": [
+                "argus-teams"
+              ]
+            }
+          ]
+        },
+        "compositeQuery": {
+          "queryType": "promql",
+          "panelType": "graph",
+          "queries": [
+            {
+              "type": "promql",
+              "spec": {
+                "name": "A",
+                "query": "max by (namespace, pod, container) (kube_pod_container_status_waiting_reason{reason=\"CrashLoopBackOff\"})"
+              }
+            }
+          ]
+        },
+        "selectedQueryName": "A"
+      },
+      "evaluation": {
+        "kind": "rolling",
+        "spec": {
+          "evalWindow": "10m0s",
+          "frequency": "1m0s"
+        }
+      },
+      "labels": {
+        "managed_by": "argus-sync",
+        "team": "platform"
+      },
+      "annotations": {
+        "summary": "Pod {{$labels.namespace}}/{{$labels.pod}} crash looping",
+        "description": "Container {{$labels.container}} in CrashLoopBackOff for 10m."
+      },
+      "notificationSettings": {
+        "groupBy": [],
+        "usePolicy": false,
+        "renotify": {
+          "enabled": false,
+          "interval": "4h",
+          "alertStates": []
+        }
+      },
+      "version": "v5",
+      "schemaVersion": "v2alpha1",
+      "disabled": false
+    },
+    {
+      "alert": "K8sNodeNotReady",
+      "ruleType": "promql_rule",
+      "alertType": "METRIC_BASED_ALERT",
+      "condition": {
+        "thresholds": {
+          "kind": "basic",
+          "spec": [
+            {
+              "name": "critical",
+              "target": 1,
+              "matchType": "all_the_times",
+              "op": "below",
+              "channels": [
+                "argus-teams",
+                "argus-email"
+              ]
+            }
+          ]
+        },
+        "compositeQuery": {
+          "queryType": "promql",
+          "panelType": "graph",
+          "queries": [
+            {
+              "type": "promql",
+              "spec": {
+                "name": "A",
+                "query": "max by (node) (kube_node_status_condition{condition=\"Ready\",status=\"true\"})"
+              }
+            }
+          ]
+        },
+        "selectedQueryName": "A"
+      },
+      "evaluation": {
+        "kind": "rolling",
+        "spec": {
+          "evalWindow": "5m0s",
+          "frequency": "1m0s"
+        }
+      },
+      "labels": {
+        "managed_by": "argus-sync",
+        "team": "platform"
+      },
+      "annotations": {
+        "summary": "Node {{$labels.node}} not Ready",
+        "description": "Node Ready condition false/unknown for 5m."
+      },
+      "notificationSettings": {
+        "groupBy": [],
+        "usePolicy": false,
+        "renotify": {
+          "enabled": false,
+          "interval": "4h",
+          "alertStates": []
+        }
+      },
+      "version": "v5",
+      "schemaVersion": "v2alpha1",
+      "disabled": false
+    },
+    {
+      "alert": "K8sNodePressure",
+      "ruleType": "promql_rule",
+      "alertType": "METRIC_BASED_ALERT",
+      "condition": {
+        "thresholds": {
+          "kind": "basic",
+          "spec": [
+            {
+              "name": "warning",
+              "target": 0,
+              "matchType": "all_the_times",
+              "op": "above",
+              "channels": [
+                "argus-teams"
+              ]
+            }
+          ]
+        },
+        "compositeQuery": {
+          "queryType": "promql",
+          "panelType": "graph",
+          "queries": [
+            {
+              "type": "promql",
+              "spec": {
+                "name": "A",
+                "query": "max by (node, condition) (kube_node_status_condition{condition=~\"MemoryPressure|DiskPressure|PIDPressure\",status=\"true\"})"
+              }
+            }
+          ]
+        },
+        "selectedQueryName": "A"
+      },
+      "evaluation": {
+        "kind": "rolling",
+        "spec": {
+          "evalWindow": "5m0s",
+          "frequency": "1m0s"
+        }
+      },
+      "labels": {
+        "managed_by": "argus-sync",
+        "team": "platform"
+      },
+      "annotations": {
+        "summary": "Node {{$labels.node}} under {{$labels.condition}}",
+        "description": "Kubelet reports memory/disk/PID pressure for 5m."
+      },
+      "notificationSettings": {
+        "groupBy": [],
+        "usePolicy": false,
+        "renotify": {
+          "enabled": false,
+          "interval": "4h",
+          "alertStates": []
+        }
+      },
+      "version": "v5",
+      "schemaVersion": "v2alpha1",
+      "disabled": false
+    },
+    {
+      "alert": "K8sDeploymentReplicasUnavailable",
+      "ruleType": "promql_rule",
+      "alertType": "METRIC_BASED_ALERT",
+      "condition": {
+        "thresholds": {
+          "kind": "basic",
+          "spec": [
+            {
+              "name": "warning",
+              "target": 0,
+              "matchType": "all_the_times",
+              "op": "above",
+              "channels": [
+                "argus-teams"
+              ]
+            }
+          ]
+        },
+        "compositeQuery": {
+          "queryType": "promql",
+          "panelType": "graph",
+          "queries": [
+            {
+              "type": "promql",
+              "spec": {
+                "name": "A",
+                "query": "max by (namespace, deployment) (kube_deployment_status_replicas_unavailable)"
+              }
+            }
+          ]
+        },
+        "selectedQueryName": "A"
+      },
+      "evaluation": {
+        "kind": "rolling",
+        "spec": {
+          "evalWindow": "15m0s",
+          "frequency": "1m0s"
+        }
+      },
+      "labels": {
+        "managed_by": "argus-sync",
+        "team": "platform"
+      },
+      "annotations": {
+        "summary": "Deployment {{$labels.namespace}}/{{$labels.deployment}} has unavailable replicas",
+        "description": "Unavailable replicas for 15m."
+      },
+      "notificationSettings": {
+        "groupBy": [],
+        "usePolicy": false,
+        "renotify": {
+          "enabled": false,
+          "interval": "4h",
+          "alertStates": []
+        }
+      },
+      "version": "v5",
+      "schemaVersion": "v2alpha1",
+      "disabled": false
+    },
+    {
+      "alert": "K8sStatefulSetNotReady",
+      "ruleType": "promql_rule",
+      "alertType": "METRIC_BASED_ALERT",
+      "condition": {
+        "thresholds": {
+          "kind": "basic",
+          "spec": [
+            {
+              "name": "critical",
+              "target": 0,
+              "matchType": "all_the_times",
+              "op": "above",
+              "channels": [
+                "argus-teams",
+                "argus-email"
+              ]
+            }
+          ]
+        },
+        "compositeQuery": {
+          "queryType": "promql",
+          "panelType": "graph",
+          "queries": [
+            {
+              "type": "promql",
+              "spec": {
+                "name": "A",
+                "query": "max by (namespace, statefulset) (kube_statefulset_replicas - kube_statefulset_status_replicas_ready)"
+              }
+            }
+          ]
+        },
+        "selectedQueryName": "A"
+      },
+      "evaluation": {
+        "kind": "rolling",
+        "spec": {
+          "evalWindow": "15m0s",
+          "frequency": "1m0s"
+        }
+      },
+      "labels": {
+        "managed_by": "argus-sync",
+        "team": "platform"
+      },
+      "annotations": {
+        "summary": "StatefulSet {{$labels.namespace}}/{{$labels.statefulset}} replicas not ready",
+        "description": "Ready replicas below desired for 15m (includes ClickHouse / Keeper)."
+      },
+      "notificationSettings": {
+        "groupBy": [],
+        "usePolicy": false,
+        "renotify": {
+          "enabled": false,
+          "interval": "4h",
+          "alertStates": []
+        }
+      },
+      "version": "v5",
+      "schemaVersion": "v2alpha1",
+      "disabled": false
+    },
+    {
+      "alert": "K8sJobFailed",
+      "ruleType": "promql_rule",
+      "alertType": "METRIC_BASED_ALERT",
+      "condition": {
+        "thresholds": {
+          "kind": "basic",
+          "spec": [
+            {
+              "name": "warning",
+              "target": 0,
+              "matchType": "at_least_once",
+              "op": "above",
+              "channels": [
+                "argus-teams"
+              ]
+            }
+          ]
+        },
+        "compositeQuery": {
+          "queryType": "promql",
+          "panelType": "graph",
+          "queries": [
+            {
+              "type": "promql",
+              "spec": {
+                "name": "A",
+                "query": "max by (namespace, job_name) (kube_job_status_failed)"
+              }
+            }
+          ]
+        },
+        "selectedQueryName": "A"
+      },
+      "evaluation": {
+        "kind": "rolling",
+        "spec": {
+          "evalWindow": "5m0s",
+          "frequency": "1m0s"
+        }
+      },
+      "labels": {
+        "managed_by": "argus-sync",
+        "team": "platform"
+      },
+      "annotations": {
+        "summary": "Job {{$labels.namespace}}/{{$labels.job_name}} failed",
+        "description": "A Job has failed pods (e.g. argus-retention, argus-alert-sync, backups)."
+      },
+      "notificationSettings": {
+        "groupBy": [],
+        "usePolicy": false,
+        "renotify": {
+          "enabled": false,
+          "interval": "4h",
+          "alertStates": []
+        }
+      },
+      "version": "v5",
+      "schemaVersion": "v2alpha1",
+      "disabled": false
+    },
+    {
+      "alert": "PVCUsageHigh",
+      "ruleType": "promql_rule",
+      "alertType": "METRIC_BASED_ALERT",
+      "condition": {
+        "thresholds": {
+          "kind": "basic",
+          "spec": [
+            {
+              "name": "warning",
+              "target": 0.7,
+              "matchType": "all_the_times",
+              "op": "above",
+              "channels": [
+                "argus-teams"
+              ]
+            },
+            {
+              "name": "critical",
+              "target": 0.85,
+              "matchType": "all_the_times",
+              "op": "above",
+              "channels": [
+                "argus-teams",
+                "argus-email"
+              ]
+            }
+          ]
+        },
+        "compositeQuery": {
+          "queryType": "promql",
+          "panelType": "graph",
+          "queries": [
+            {
+              "type": "promql",
+              "spec": {
+                "name": "A",
+                "query": "1 - ({\"k8s.volume.available\"} / {\"k8s.volume.capacity\"})"
+              }
+            }
+          ]
+        },
+        "selectedQueryName": "A"
+      },
+      "evaluation": {
+        "kind": "rolling",
+        "spec": {
+          "evalWindow": "10m0s",
+          "frequency": "1m0s"
+        }
+      },
+      "labels": {
+        "managed_by": "argus-sync",
+        "team": "platform"
+      },
+      "annotations": {
+        "summary": "Persistent volume usage high",
+        "description": "Persistent volume used share above threshold (warning 70%, critical 85%)."
+      },
+      "notificationSettings": {
+        "groupBy": [],
+        "usePolicy": false,
+        "renotify": {
+          "enabled": false,
+          "interval": "4h",
+          "alertStates": []
+        }
+      },
+      "version": "v5",
+      "schemaVersion": "v2alpha1",
+      "disabled": false
+    },
+    {
+      "alert": "NodeFilesystemLow",
+      "ruleType": "promql_rule",
+      "alertType": "METRIC_BASED_ALERT",
+      "condition": {
+        "thresholds": {
+          "kind": "basic",
+          "spec": [
+            {
+              "name": "warning",
+              "target": 0.15,
+              "matchType": "all_the_times",
+              "op": "below",
+              "channels": [
+                "argus-teams"
+              ]
+            },
+            {
+              "name": "critical",
+              "target": 0.08,
+              "matchType": "all_the_times",
+              "op": "below",
+              "channels": [
+                "argus-teams",
+                "argus-email"
+              ]
+            }
+          ]
+        },
+        "compositeQuery": {
+          "queryType": "promql",
+          "panelType": "graph",
+          "queries": [
+            {
+              "type": "promql",
+              "spec": {
+                "name": "A",
+                "query": "min by (node, mountpoint) (node_filesystem_avail_bytes{fstype!~\"tmpfs|overlay|squashfs\"} / node_filesystem_size_bytes{fstype!~\"tmpfs|overlay|squashfs\"})"
+              }
+            }
+          ]
+        },
+        "selectedQueryName": "A"
+      },
+      "evaluation": {
+        "kind": "rolling",
+        "spec": {
+          "evalWindow": "10m0s",
+          "frequency": "1m0s"
+        }
+      },
+      "labels": {
+        "managed_by": "argus-sync",
+        "team": "platform"
+      },
+      "annotations": {
+        "summary": "Node {{$labels.node}} filesystem {{$labels.mountpoint}} low",
+        "description": "Free space below threshold (warning 15%, critical 8%)."
+      },
+      "notificationSettings": {
+        "groupBy": [],
+        "usePolicy": false,
+        "renotify": {
+          "enabled": false,
+          "interval": "4h",
+          "alertStates": []
+        }
+      },
+      "version": "v5",
+      "schemaVersion": "v2alpha1",
+      "disabled": false
+    },
+    {
+      "alert": "ArgusGatewayExportFailing",
+      "ruleType": "promql_rule",
+      "alertType": "METRIC_BASED_ALERT",
+      "condition": {
+        "thresholds": {
+          "kind": "basic",
+          "spec": [
+            {
+              "name": "critical",
+              "target": 0,
+              "matchType": "all_the_times",
+              "op": "above",
+              "channels": [
+                "argus-teams",
+                "argus-email"
+              ]
+            }
+          ]
+        },
+        "compositeQuery": {
+          "queryType": "promql",
+          "panelType": "graph",
+          "queries": [
+            {
+              "type": "promql",
+              "spec": {
+                "name": "A",
+                "query": "sum(rate({__name__=~\"otelcol_exporter_send_failed_.*\"}[5m]))"
+              }
+            }
+          ]
+        },
+        "selectedQueryName": "A"
+      },
+      "evaluation": {
+        "kind": "rolling",
+        "spec": {
+          "evalWindow": "10m0s",
+          "frequency": "1m0s"
+        }
+      },
+      "labels": {
+        "managed_by": "argus-sync",
+        "team": "platform"
+      },
+      "annotations": {
+        "summary": "Argus gateway failing to export telemetry",
+        "description": "otelcol exporter send failures for 10m: telemetry is being retried or lost."
+      },
+      "notificationSettings": {
+        "groupBy": [],
+        "usePolicy": false,
+        "renotify": {
+          "enabled": false,
+          "interval": "4h",
+          "alertStates": []
+        }
+      },
+      "version": "v5",
+      "schemaVersion": "v2alpha1",
+      "disabled": false
+    },
+    {
+      "alert": "ArgusGatewayDroppingData",
+      "ruleType": "promql_rule",
+      "alertType": "METRIC_BASED_ALERT",
+      "condition": {
+        "thresholds": {
+          "kind": "basic",
+          "spec": [
+            {
+              "name": "critical",
+              "target": 0,
+              "matchType": "at_least_once",
+              "op": "above",
+              "channels": [
+                "argus-teams",
+                "argus-email"
+              ]
+            }
+          ]
+        },
+        "compositeQuery": {
+          "queryType": "promql",
+          "panelType": "graph",
+          "queries": [
+            {
+              "type": "promql",
+              "spec": {
+                "name": "A",
+                "query": "sum(rate({__name__=~\"otelcol_exporter_enqueue_failed_.*\"}[5m]))"
+              }
+            }
+          ]
+        },
+        "selectedQueryName": "A"
+      },
+      "evaluation": {
+        "kind": "rolling",
+        "spec": {
+          "evalWindow": "5m0s",
+          "frequency": "1m0s"
+        }
+      },
+      "labels": {
+        "managed_by": "argus-sync",
+        "team": "platform"
+      },
+      "annotations": {
+        "summary": "Argus gateway queue full, dropping telemetry",
+        "description": "otelcol exporter enqueue failures: data is being dropped."
+      },
+      "notificationSettings": {
+        "groupBy": [],
+        "usePolicy": false,
+        "renotify": {
+          "enabled": false,
+          "interval": "4h",
+          "alertStates": []
+        }
+      },
+      "version": "v5",
+      "schemaVersion": "v2alpha1",
+      "disabled": false
+    }
+  ]
+}

@@ -164,12 +164,12 @@ spec:
             - --path.procfs=/host/proc
             - --path.sysfs=/host/sys
             - --path.rootfs=/host/root
-            - --web.listen-address=0.0.0.0:9100
+            - --web.listen-address=0.0.0.0:{{ .Values.infra.nodeExporterPort }}
             - --collector.filesystem.mount-points-exclude=^/(dev|proc|sys|var/lib/docker/.+|var/lib/kubelet/.+)($|/)
           ports:
             - name: metrics
-              containerPort: 9100
-              hostPort: 9100
+              containerPort: {{ .Values.infra.nodeExporterPort }}
+              hostPort: {{ .Values.infra.nodeExporterPort }}
           resources:
             limits:
               cpu: 250m

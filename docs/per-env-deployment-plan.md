@@ -128,14 +128,15 @@ Audit/security logs (k8s audit, Entra/Okta sign-ins, KV access, **Argus access l
 
 **Test:** `scripts/test-chart-render.sh` (129 checks); `scripts/test-auth-flow.sh` (Keycloak + fake-Okta SAML realm + chart-rendered oauth2-proxy: no session → redirect, allowed group → 200, other group → 403, per-user log).
 
-## Phase 4 — Alerting → Teams + email
+## Phase 4 — Alerting → Teams + email ✅
 
-- SigNoz notification channels per env: MS Teams (incoming webhook / Workflows URL) + email (SMTP relay). Verify both channel types on pinned SigNoz `v0.145.0`.
-- `deploy/alerting/apply-rules.sh`: channel config from env-specific values; drop ServiceNow mock from default deploy.
-- Baseline rule pack replacing Splunk alerts: pod crashloop, node pressure, PVC > 70%, ingress 5xx rate, DB connection errors, Argus self-health (gateway drops, ClickHouse disk, TTL move failures).
-- Severity routing: PROD critical → Teams + email; DEV → Teams only.
+- SigNoz alert engine. `argus-alert-sync` Job (per release, root admin): channels `argus-teams` (msteamsv2, KV `teams-webhook-url`) + `argus-email` (SMTP relay via `SIGNOZ_ALERTMANAGER_SIGNOZ_GLOBAL_SMTP__*`, KV `smtp-password`), rule pack `deploy/alerting/baseline-rules.json`. Idempotent; rules labelled `managed_by=argus-sync` removed from the pack are deleted. `TEST_CHANNELS=1` sends a test notification.
+- Routing (all envs, same recipients `ARGUS_ALERT_EMAILS`): warning → Teams, critical → Teams + email.
+- Baseline pack (10, replaces always-firing demo rules in real envs): pod crashloop, node not ready, node pressure, deployment unavailable, statefulset not ready (ClickHouse/Keeper), job failed (retention/sync), PVC > 70/85 %, node filesystem < 15/8 %, gateway export failing, gateway dropping data.
+- Pipeline fixes found here: kube-state-metrics scrape + k8s events moved off the (now 2-replica) gateway to single-replica `argus-cluster` collector (no duplicate series/events); node-exporter was deployed but never scraped → per-node scrape; kubeletstats `volume` group for PVC usage; gateway self-metrics on :8888.
+- Deferred: ingress 5xx (Traefik metrics not scraped), DB connection errors (app-specific) — add once app/Traefik metrics are in.
 
-**Test:** fire synthetic alert per env → lands in that env's Teams channel/email only.
+**Test:** `scripts/test-chart-render.sh` (157); `scripts/test-alerting-flow.sh` (real SigNoz + ClickHouse + maildev + fake Teams: all rules accepted, Teams + email delivered, routing stored, idempotent, prune). Collector configs pass `otelcol validate`.
 
 ## Phase 5 — Terraform (new repo / folder `infra/terraform`)
 

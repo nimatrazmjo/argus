@@ -1,0 +1,1 @@
+../../../deploy/alerting/sync_rules.py
