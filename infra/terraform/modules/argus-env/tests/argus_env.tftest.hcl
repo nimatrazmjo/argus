@@ -21,6 +21,21 @@ mock_provider "azurerm" {
   mock_resource "azurerm_postgresql_flexible_server" {
     defaults = { id = "/subscriptions/s/resourceGroups/rg/providers/Microsoft.DBforPostgreSQL/flexibleServers/pg", fqdn = "pg.postgres.database.azure.com" }
   }
+  mock_resource "azurerm_eventhub_namespace" {
+    defaults = { id = "/subscriptions/s/resourceGroups/rg/providers/Microsoft.EventHub/namespaces/evh" }
+  }
+  mock_resource "azurerm_eventhub" {
+    defaults = { id = "/subscriptions/s/resourceGroups/rg/providers/Microsoft.EventHub/namespaces/evh/eventhubs/argus-diagnostics" }
+  }
+  mock_resource "azurerm_eventhub_namespace_authorization_rule" {
+    defaults = { id = "/subscriptions/s/resourceGroups/rg/providers/Microsoft.EventHub/namespaces/evh/authorizationRules/argus-diagnostics-send" }
+  }
+  mock_data "azurerm_monitor_diagnostic_categories" {
+    defaults = { log_category_types = ["PostgreSQLLogs", "PostgreSQLFlexSessions"], metrics = ["AllMetrics"] }
+  }
+  mock_resource "azurerm_private_dns_a_record" {
+    defaults = { fqdn = "otlp-argus.internal.agency.test." }
+  }
   mock_resource "azurerm_user_assigned_identity" {
     defaults = { id = "/subscriptions/s/resourceGroups/rg/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id", principal_id = "11111111-1111-1111-1111-111111111111", client_id = "22222222-2222-2222-2222-222222222222" }
   }
@@ -32,7 +47,11 @@ mock_provider "azapi" {
   }
 }
 
-mock_provider "random" {}
+mock_provider "random" {
+  mock_resource "random_string" {
+    defaults = { result = "a1b2" } # real: 4 chars; keeps names within Azure limits
+  }
+}
 
 variables {
   resource_group_name        = "rg-argus"
@@ -42,6 +61,7 @@ variables {
     vault    = "/subscriptions/s/resourceGroups/dns/providers/Microsoft.Network/privateDnsZones/privatelink.vaultcore.azure.net"
     blob     = "/subscriptions/s/resourceGroups/dns/providers/Microsoft.Network/privateDnsZones/privatelink.blob.core.windows.net"
     postgres = "/subscriptions/s/resourceGroups/dns/providers/Microsoft.Network/privateDnsZones/privatelink.postgres.database.azure.com"
+    servicebus = "/subscriptions/s/resourceGroups/dns/providers/Microsoft.Network/privateDnsZones/privatelink.servicebus.windows.net"
   }
   teams_webhook_url = "https://example.webhook/teams"
   smtp_password     = "smtp-secret"
@@ -57,8 +77,8 @@ run "dev_hot_only" {
     error_message = "dev must not create the Blob cold tier"
   }
   assert {
-    condition     = toset(keys(azurerm_private_endpoint.this)) == toset(["kv", "pg"])
-    error_message = "dev private endpoints: kv + pg only"
+    condition     = toset(keys(azurerm_private_endpoint.this)) == toset(["kv", "pg", "evh"])
+    error_message = "dev private endpoints: kv + pg + evh"
   }
   assert {
     condition     = azurerm_federated_identity_credential.kv_sync.subject == "system:serviceaccount:argus-system:argus-secrets-sync"
@@ -72,7 +92,7 @@ run "dev_hot_only" {
     condition = toset(keys(azapi_resource.secret)) == toset([
       "clickhouse-password", "clickhouse-readonly-password", "jwt-secret", "paging-webhook-token",
       "keycloak-admin-password", "keycloak-client-secret", "keycloak-db-password",
-      "oauth2-cookie-secret", "signoz-root-password", "teams-webhook-url", "smtp-password",
+      "oauth2-cookie-secret", "signoz-root-password", "teams-webhook-url", "smtp-password", "otlp-ingest-token",
     ])
     error_message = "Key Vault secrets must match charts/argus/values.yaml secrets.keyvault.objects"
   }
@@ -115,8 +135,8 @@ run "prod_cold_tier_and_pool" {
     error_message = "ClickHouse needs Blob data access"
   }
   assert {
-    condition     = toset(keys(azurerm_private_endpoint.this)) == toset(["kv", "pg", "blob"])
-    error_message = "prod private endpoints: kv + pg + blob"
+    condition     = toset(keys(azurerm_private_endpoint.this)) == toset(["kv", "pg", "evh", "blob"])
+    error_message = "prod private endpoints: kv + pg + evh + blob"
   }
   assert {
     condition     = output.deploy_env["ARGUS_COLD_TIER"] == "azure" && output.deploy_env["ARGUS_DATA_TAINT"] == "workload=argus:NoSchedule"
@@ -155,4 +175,38 @@ run "rejects_cluster_without_csi_addon" {
     }
   }
   expect_failures = [terraform_data.aks_prereqs]
+}
+
+run "paas_ingest" {
+  command = apply
+  variables {
+    env                     = "staging"
+    diagnostic_resource_ids = { postgres = "/subscriptions/s/resourceGroups/app/providers/Microsoft.DBforPostgreSQL/flexibleServers/pg1", redis = "/subscriptions/s/resourceGroups/app/providers/Microsoft.Cache/redis/r1" }
+    monitor_scopes          = ["/subscriptions/s/resourceGroups/app"]
+    otlp_dns                = { zone_name = "internal.agency.test", zone_resource_group = "dns", ip = "10.1.2.3" }
+  }
+  assert {
+    condition     = azurerm_eventhub_namespace.diag.public_network_access_enabled == false && azurerm_eventhub_namespace.diag.network_rulesets[0].trusted_service_access_enabled
+    error_message = "Event Hub must be private, reachable by Azure Monitor (trusted services)"
+  }
+  assert {
+    condition     = length(azurerm_monitor_diagnostic_setting.argus) == 2 && length(azurerm_monitor_diagnostic_setting.argus["postgres"].enabled_log) == 2
+    error_message = "diagnostic setting per resource with every log category"
+  }
+  assert {
+    condition     = azurerm_federated_identity_credential.collector.subject == "system:serviceaccount:argus-system:argus-cluster-collector"
+    error_message = "collector FIC subject must match the chart ServiceAccount"
+  }
+  assert {
+    condition     = azurerm_role_assignment.collector_eventhub.role_definition_name == "Azure Event Hubs Data Receiver" && keys(azurerm_role_assignment.collector_monitoring) == ["/subscriptions/s/resourceGroups/app"]
+    error_message = "collector roles: Event Hub receive + Monitoring Reader on given scopes"
+  }
+  assert {
+    condition     = output.deploy_env["ARGUS_OTLP_LB_IP"] == "10.1.2.3" && output.deploy_env["ARGUS_OTLP_HOST"] == "otlp-argus.internal.agency.test"
+    error_message = "deploy_env must carry the OTLP LB IP + host"
+  }
+  assert {
+    condition     = endswith(output.deploy_env["ARGUS_EVENTHUB_NAMESPACE"], ".servicebus.windows.net")
+    error_message = "deploy_env Event Hub namespace FQDN"
+  }
 }

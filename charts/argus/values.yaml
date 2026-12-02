@@ -80,6 +80,7 @@ secrets:
       signozRootPassword: signoz-root-password     # upper+lower+digit+symbol, >= 12
       teamsWebhookUrl: teams-webhook-url           # Teams Workflows webhook URL
       smtpPassword: smtp-password
+      otlpIngestToken: otlp-ingest-token           # bearer token for external OTLP
 
 # Optional components
 llm:
@@ -163,6 +164,43 @@ otel:
       size: 2Gi
   # Second copy of all signals into default.otel_* (read by LLM / tenancy /
   # correlation / test scripts). SigNoz tables are the primary store.
+  # OTLP from workloads outside the cluster (Container Apps, App Service,
+  # Functions) via an internal Azure load balancer. Separate receiver: bearer
+  # token required (argus-otlp-secret OTLP_INGEST_TOKEN), no k8s metadata,
+  # stamped with deployment.environment only. Redaction applies.
+  external:
+    enabled: false
+    grpcPort: 4319
+    httpPort: 4320
+    loadBalancerIP: ""     # static private IP (optional)
+    subnet: ""             # internal LB subnet name (optional; default: node subnet)
+    tls:
+      secretName: ""       # kubernetes.io/tls Secret; "" = plaintext inside the VNet
+  # Azure sources, read by the single-replica argus-cluster collector with its
+  # own workload identity (Event Hubs Data Receiver + Monitoring Reader).
+  azure:
+    clientId: ""
+    tenantId: ""
+    eventHub:              # PaaS diagnostic logs (diagnostic settings -> Event Hub)
+      enabled: false
+      namespace: ""        # <name>.servicebus.windows.net
+      name: argus-diagnostics
+      consumerGroup: argus
+    monitor:               # Azure platform metrics
+      enabled: false
+      subscriptionId: ""
+      resourceGroups: []
+      interval: 60s
+      services:
+        - Microsoft.DBforPostgreSQL/flexibleServers
+        - Microsoft.Cache/redis
+        - Microsoft.Network/applicationGateways
+        - Microsoft.KeyVault/vaults
+        - Microsoft.Communication/CommunicationServices
+        - Microsoft.Web/sites
+        - Microsoft.Web/serverFarms
+        - Microsoft.App/containerApps
+        - Microsoft.EventHub/namespaces
   rawClickhouseExport:
     enabled: true
   # Kubernetes events -> logs pipeline (k8sobjects receiver on the gateway).

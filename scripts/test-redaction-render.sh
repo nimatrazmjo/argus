@@ -34,6 +34,7 @@ extract() { awk -v k="  $1:" '$0==k{p=1;print;next} p && /^  [a-z]/{p=0} p' "$WO
 {
   printf 'receivers:\n  otlp:\n    protocols:\n      http:\n        endpoint: 0.0.0.0:4318\nprocessors:\n'
   extract "resource/identity"
+  extract "transform/cluster"
   extract "transform/redaction"
   cat <<'EOF'
 exporters:
@@ -41,9 +42,9 @@ exporters:
     verbosity: detailed
 service:
   pipelines:
-    traces:  {receivers: [otlp], processors: [resource/identity, transform/redaction], exporters: [debug]}
-    metrics: {receivers: [otlp], processors: [resource/identity, transform/redaction], exporters: [debug]}
-    logs:    {receivers: [otlp], processors: [resource/identity, transform/redaction], exporters: [debug]}
+    traces:  {receivers: [otlp], processors: [resource/identity, transform/cluster, transform/redaction], exporters: [debug]}
+    metrics: {receivers: [otlp], processors: [resource/identity, transform/cluster, transform/redaction], exporters: [debug]}
+    logs:    {receivers: [otlp], processors: [resource/identity, transform/cluster, transform/redaction], exporters: [debug]}
 EOF
 } > "$WORK/config.yaml"
 

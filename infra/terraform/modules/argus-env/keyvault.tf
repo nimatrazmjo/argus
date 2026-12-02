@@ -59,6 +59,7 @@ locals {
     { for k, v in random_password.generated : k => v.result },
     {
       keycloak-db-password = random_password.pg_admin.result
+      otlp-ingest-token    = random_password.otlp_ingest.result
       teams-webhook-url    = var.teams_webhook_url
       smtp-password        = var.smtp_password
     }

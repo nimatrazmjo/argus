@@ -40,6 +40,9 @@ module "argus" {
   cold_storage_enabled       = false
   postgres                   = { sku_name = "B_Standard_B1ms" }
   data_nodepool              = { enabled = false }
+  diagnostic_resource_ids    = var.diagnostic_resource_ids
+  monitor_scopes             = var.monitor_scopes
+  otlp_dns                   = var.otlp_dns
   teams_webhook_url          = var.teams_webhook_url
   smtp_password              = var.smtp_password
 }

@@ -14,9 +14,12 @@ output.
 | PostgreSQL flexible (Keycloak), private endpoint | B1ms | B2s | D2ds_v5, zone-redundant HA |
 | Storage account (ZRS, keyless) + `argus-cold` + UAMI `clickhouse` | – | – | ✅ |
 | Tainted node pool `argusdata` (ClickHouse + Keeper) | – | – | opt-in |
+| Event Hub (private) + diagnostic settings on `diagnostic_resource_ids` | ✅ | ✅ | ✅ |
+| UAMI `collector` (Event Hubs Data Receiver, Monitoring Reader) | ✅ | ✅ | ✅ |
+| `otlp-ingest-token` + optional private DNS record for the OTLP LB | ✅ | ✅ | ✅ |
 
 Existing inputs: resource group, AKS cluster, private-endpoint subnet, private
-DNS zones (`privatelink.vaultcore.azure.net`, `privatelink.blob.core.windows.net`,
+DNS zones (`privatelink.vaultcore.azure.net`, `privatelink.blob.core.windows.net`, `privatelink.servicebus.windows.net`,
 `privatelink.postgres.database.azure.com`).
 
 Pre-checks fail the plan unless the AKS cluster has the OIDC issuer, workload

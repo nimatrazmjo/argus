@@ -15,12 +15,18 @@ Required:
   ARGUS_KC_DB_HOST         Keycloak PostgreSQL host (Azure PG, private endpoint)
   ARGUS_SIGNOZ_ADMIN_EMAIL SigNoz root admin email (password: KV signoz-root-password)
   ARGUS_ALERT_EMAILS       comma-separated alert recipients (critical alerts)
+  ARGUS_COLLECTOR_CLIENT_ID   UAMI for argus-cluster (Event Hubs Data Receiver + Monitoring Reader)
+  ARGUS_EVENTHUB_NAMESPACE    <name>.servicebus.windows.net (diagnostic logs)
+  ARGUS_MONITOR_SUBSCRIPTION_ID  subscription for Azure Monitor platform metrics
   ARGUS_SMTP_HOST / ARGUS_SMTP_FROM   SMTP relay host, sender address
 Optional:
   ARGUS_INGRESS_TLS_SECRET TLS Secret for the ingress host (default: controller cert)
   ARGUS_KC_DB_NAME / ARGUS_KC_DB_USER   default keycloak / keycloak
   ARGUS_SMTP_PORT / ARGUS_SMTP_USER   default 587 / "" (no auth)
   ARGUS_NODE_EXPORTER_PORT default 9100 (change if the node port is taken)
+  ARGUS_MONITOR_RESOURCE_GROUPS  comma-separated RGs to scrape (default: whole subscription)
+  ARGUS_OTLP_LB_IP / ARGUS_OTLP_LB_SUBNET  static IP / subnet for the OTLP internal LB
+  ARGUS_OTLP_TLS_SECRET    TLS Secret for external OTLP (default: plaintext inside VNet)
   ARGUS_CH_ALLOWED_CIDRS   comma-separated CIDRs allowed to log in to ClickHouse;
                            default ::/0 = all pods (Service is ClusterIP, in-cluster only)
   ARGUS_COLD_TIER          azure|none; default prod=azure, dev/staging=none
@@ -145,6 +151,29 @@ correlation:
   enabled: false
 # SigNoz tables are the only store (no default.otel_* PII copy).
 otel:
+  # Container Apps / App Service / Functions -> internal LB, bearer token (KV otlp-ingest-token)
+  external:
+    enabled: true
+    loadBalancerIP: {{ env "ARGUS_OTLP_LB_IP" | quote }}
+    subnet: {{ env "ARGUS_OTLP_LB_SUBNET" | quote }}
+    tls:
+      secretName: {{ env "ARGUS_OTLP_TLS_SECRET" | quote }}
+  # PaaS diagnostic logs (Event Hub) + platform metrics (Azure Monitor), keyless
+  azure:
+    clientId: {{ requiredEnv "ARGUS_COLLECTOR_CLIENT_ID" | quote }}
+    tenantId: {{ requiredEnv "ARGUS_KV_TENANT_ID" | quote }}
+    eventHub:
+      enabled: true
+      namespace: {{ requiredEnv "ARGUS_EVENTHUB_NAMESPACE" | quote }}
+    monitor:
+      enabled: true
+      subscriptionId: {{ requiredEnv "ARGUS_MONITOR_SUBSCRIPTION_ID" | quote }}
+      {{- with env "ARGUS_MONITOR_RESOURCE_GROUPS" }}
+      resourceGroups:
+      {{- range splitList "," . }}
+        - {{ trim . | quote }}
+      {{- end }}
+      {{- end }}
   rawClickhouseExport:
     enabled: false
   gateway:

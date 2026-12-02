@@ -147,14 +147,16 @@ Audit/security logs (k8s audit, Entra/Okta sign-ins, KV access, **Argus access l
 
 **Test:** `terraform validate` (module + 3 roots), `tflint`, `terraform test` with mocked providers (4 runs: dev/prod resource sets, private-only flags, FIC subjects, secret names vs chart, AKS pre-check failures).
 
-## Phase 6 — Non-AKS + PaaS ingestion
+## Phase 6 — Non-AKS + PaaS ingestion ✅
 
-- Gateway exposed on **internal LB** (TLS + bearer token, `bearertokenauth`), private DNS name.
-- Container Apps / App Service / Functions: OTel SDK or exporter env vars → ILB endpoint. Onboard one app per type first.
-- `azureeventhubreceiver` (workload identity) → logs pipeline (with redaction).
-- `azure_monitor` receiver → metrics pipeline. Monitoring Reader scoped to the env's RG(s) only.
+- Apps outside AKS (Container Apps, App Service, Functions; same VNet): internal Azure LB `argus-otlp-external` (4319 gRPC / 4320 HTTP) → gateway receiver `otlp/external` with bearer token (KV `otlp-ingest-token`), optional TLS (`ARGUS_OTLP_TLS_SECRET`). Separate pipelines: env stamp + redaction, no k8s enrichment, no `k8s.cluster.name`. Guide: [`otlp-for-app-teams.md`](otlp-for-app-teams.md).
+- PaaS logs (PostgreSQL, Redis, AppGW WAF, Key Vault, ACS, App Service/Functions console, Container Apps env): diagnostic settings (all log categories) → private Event Hub → `azure_event_hub` receiver in single-replica `argus-cluster` (statefulset, on-disk checkpoint).
+- Platform metrics: `azure_monitor` receiver (services list in values), same collector.
+- Keyless: `argus-cluster-collector` SA + UAMI (workload identity) with Event Hubs Data Receiver + Monitoring Reader. SAS rule exists only because diagnostic settings require one.
+- Azure-sourced records tagged `argus.source=azure` → gateway no longer stamps `k8s.cluster.name` on them.
+- Terraform: Event Hub namespace + hub + consumer group (private endpoint, trusted services), diagnostic settings from `diagnostic_resource_ids`, collector UAMI/FIC/roles, `otlp-ingest-token`, optional private DNS A record for the LB.
 
-**Test:** one trace from a Container App visible in SigNoz; one Postgres log line from Event Hub visible; unauthenticated OTLP to ILB rejected.
+**Test:** `scripts/test-chart-render.sh` (183); `scripts/test-otlp-external.sh` (real collector: 401 without/with wrong token, valid token accepted + redacted + env-only stamp, in-cluster gets cluster name, Azure-sourced doesn't); gateway + cluster configs (Event Hub, Azure Monitor, azure_auth) pass `otelcol validate`; `terraform test` 5/5.
 
 ## Phase 7 — Security & resilience
 

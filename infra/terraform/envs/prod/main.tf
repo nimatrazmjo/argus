@@ -40,6 +40,9 @@ module "argus" {
   cold_storage_enabled       = true
   postgres                   = { sku_name = "GP_Standard_D2ds_v5", zone_redundant_ha = true, backup_retention_days = 35 }
   data_nodepool              = { enabled = var.data_nodepool_enabled }
+  diagnostic_resource_ids    = var.diagnostic_resource_ids
+  monitor_scopes             = var.monitor_scopes
+  otlp_dns                   = var.otlp_dns
   teams_webhook_url          = var.teams_webhook_url
   smtp_password              = var.smtp_password
 }

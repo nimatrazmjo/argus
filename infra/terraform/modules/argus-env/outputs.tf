@@ -3,20 +3,27 @@ output "deploy_env" {
   description = "ARGUS_* environment variables for the chart deploy."
   value = merge(
     {
-      ARGUS_CLUSTER_NAME = var.aks_name
-      ARGUS_KV_NAME      = azurerm_key_vault.this.name
-      ARGUS_KV_TENANT_ID = data.azurerm_client_config.current.tenant_id
-      ARGUS_KV_CLIENT_ID = azurerm_user_assigned_identity.kv_sync.client_id
-      ARGUS_KC_DB_HOST   = azurerm_postgresql_flexible_server.keycloak.fqdn
-      ARGUS_KC_DB_NAME   = azurerm_postgresql_flexible_server_database.keycloak.name
-      ARGUS_KC_DB_USER   = azurerm_postgresql_flexible_server.keycloak.administrator_login
-      ARGUS_COLD_TIER    = var.cold_storage_enabled ? "azure" : "none"
+      ARGUS_CLUSTER_NAME            = var.aks_name
+      ARGUS_KV_NAME                 = azurerm_key_vault.this.name
+      ARGUS_KV_TENANT_ID            = data.azurerm_client_config.current.tenant_id
+      ARGUS_KV_CLIENT_ID            = azurerm_user_assigned_identity.kv_sync.client_id
+      ARGUS_KC_DB_HOST              = azurerm_postgresql_flexible_server.keycloak.fqdn
+      ARGUS_KC_DB_NAME              = azurerm_postgresql_flexible_server_database.keycloak.name
+      ARGUS_KC_DB_USER              = azurerm_postgresql_flexible_server.keycloak.administrator_login
+      ARGUS_COLD_TIER               = var.cold_storage_enabled ? "azure" : "none"
+      ARGUS_COLLECTOR_CLIENT_ID     = azurerm_user_assigned_identity.collector.client_id
+      ARGUS_EVENTHUB_NAMESPACE      = "${azurerm_eventhub_namespace.diag.name}.servicebus.windows.net"
+      ARGUS_MONITOR_SUBSCRIPTION_ID = data.azurerm_client_config.current.subscription_id
     },
     var.cold_storage_enabled ? {
       ARGUS_BLOB_ACCOUNT   = azurerm_storage_account.cold[0].name
       ARGUS_BLOB_CONTAINER = azurerm_storage_container.cold[0].name
       ARGUS_CH_CLIENT_ID   = azurerm_user_assigned_identity.clickhouse[0].client_id
     } : {},
+    var.otlp_dns == null ? {} : {
+      ARGUS_OTLP_LB_IP = var.otlp_dns.ip
+      ARGUS_OTLP_HOST  = trimsuffix(azurerm_private_dns_a_record.otlp[0].fqdn, ".")
+    },
     var.data_nodepool.enabled ? {
       ARGUS_DATA_NODEPOOL = var.data_nodepool.name
       ARGUS_DATA_TAINT    = "workload=argus:NoSchedule"

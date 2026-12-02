@@ -11,7 +11,8 @@ trap 'rm -rf "$WORK"' EXIT
 export ARGUS_OKTA_SSO_URL=https://okta.test/app/x/sso/saml ARGUS_OKTA_ISSUER=http://www.okta.com/x \
   ARGUS_OKTA_METADATA_URL=https://okta.test/app/x/sso/saml/metadata ARGUS_OKTA_GROUPS="argus-admins, argus-viewers" \
   ARGUS_KC_DB_HOST=pg.test.postgres.database.azure.com ARGUS_SIGNOZ_ADMIN_EMAIL=admin@agency.test \
-  ARGUS_ALERT_EMAILS="ops@agency.test, oncall@agency.test" ARGUS_SMTP_HOST=smtp.agency.test ARGUS_SMTP_FROM=argus@agency.test ARGUS_SMTP_USER=argus
+  ARGUS_ALERT_EMAILS="ops@agency.test, oncall@agency.test" ARGUS_SMTP_HOST=smtp.agency.test ARGUS_SMTP_FROM=argus@agency.test ARGUS_SMTP_USER=argus \
+  ARGUS_COLLECTOR_CLIENT_ID=coll-client ARGUS_EVENTHUB_NAMESPACE=evh-test.servicebus.windows.net ARGUS_MONITOR_SUBSCRIPTION_ID=sub-test
 
 PASS=0
 ok()   { echo "  ok   $*"; PASS=$((PASS + 1)); }
@@ -154,6 +155,22 @@ python3 -I -c "import json,sys; d=json.load(open(sys.argv[1])); assert all(t[\"c
 has deploy/alerting/baseline-rules.json "or vector\(" && fail "rule pack has always-firing query" || ok "rule pack: no always-firing queries"
 helm template a charts/argus --set alerting.sync.enabled=true >/dev/null 2>&1 && fail "sync without root user should fail" || ok "alert sync requires root user"
 helm template a charts/argus --set alerting.sync.enabled=true --set signoz.rootUser.enabled=true --set signoz.rootUser.email=a@b.c --set "alerting.email.to={x@y.z}" >/dev/null 2>&1 && fail "emails without SMTP should fail" || ok "email recipients require SMTP host"
+
+echo "== non-AKS + PaaS (phase 6)"
+for env in dev staging prod; do
+  out="$WORK/$env.yaml"
+  svc=$(awk "/^  name: argus-otlp-external\$/,/^---/" "$out")
+  grep -q "azure-load-balancer-internal: \"true\"" <<<"$svc" && grep -q "type: LoadBalancer" <<<"$svc" && ok "$env: OTLP internal LB" || fail "$env: otlp lb"
+  has "$out" "auth: \{authenticator: bearertokenauth/external\}" && has "$out" "key: OTLP_INGEST_TOKEN }" && ok "$env: external OTLP requires KV token" || fail "$env: otlp auth"
+  gwcfg "$out" | grep -A2 "logs/external:" | grep -q "otlp/external" && ! gwcfg "$out" | grep -A2 "logs/external:" | grep -q k8sattributes && ok "$env: external pipelines (no k8s enrichment)" || fail "$env: ext pipelines"
+  gwcfg "$out" | grep -A3 "logs/external:" | grep -q "transform/redaction" && ok "$env: external data redacted" || fail "$env: ext redaction"
+  clcfg "$out" | grep -q "azure_event_hub:" && clcfg "$out" | grep -q "storage: file_storage/checkpoint" && ok "$env: Event Hub receiver + checkpoint" || fail "$env: eventhub"
+  clcfg "$out" | grep -q "azure_monitor:" && clcfg "$out" | grep -q "authenticator: azure_auth" && ok "$env: Azure Monitor via workload identity" || fail "$env: azure monitor"
+  clcfg "$out" | grep -qE "connection:|client_secret" && fail "$env: Azure secret in collector config" || ok "$env: keyless Azure auth"
+  has "$out" "azure.workload.identity/client-id: \"coll-client\"" && ok "$env: cluster collector identity" || fail "$env: collector wi"
+done
+has "$WORK/default.yaml" "argus-otlp-external" && fail "local: external LB rendered" || ok "local: no external LB"
+helm template a charts/argus --set otel.azure.eventHub.enabled=true >/dev/null 2>&1 && fail "eventhub without identity should fail" || ok "Azure sources require identity"
 
 echo "== local env"
 out="$WORK/default.yaml"

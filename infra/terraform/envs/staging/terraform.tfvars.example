@@ -8,4 +8,20 @@ private_dns_zone_ids = {
   vault    = "/subscriptions/<sub>/resourceGroups/<dns-rg>/providers/Microsoft.Network/privateDnsZones/privatelink.vaultcore.azure.net"
   blob     = "/subscriptions/<sub>/resourceGroups/<dns-rg>/providers/Microsoft.Network/privateDnsZones/privatelink.blob.core.windows.net"
   postgres = "/subscriptions/<sub>/resourceGroups/<dns-rg>/providers/Microsoft.Network/privateDnsZones/privatelink.postgres.database.azure.com"
+  servicebus = "/subscriptions/<sub>/resourceGroups/<dns-rg>/providers/Microsoft.Network/privateDnsZones/privatelink.servicebus.windows.net"
 }
+
+# PaaS diagnostic logs -> Argus (all log categories each resource offers)
+diagnostic_resource_ids = {
+  # postgres      = "/subscriptions/<sub>/resourceGroups/<rg>/providers/Microsoft.DBforPostgreSQL/flexibleServers/<name>"
+  # redis         = "/subscriptions/<sub>/resourceGroups/<rg>/providers/Microsoft.Cache/redis/<name>"
+  # appgw-waf     = "/subscriptions/<sub>/resourceGroups/<rg>/providers/Microsoft.Network/applicationGateways/<name>"
+  # keyvault      = "/subscriptions/<sub>/resourceGroups/<rg>/providers/Microsoft.KeyVault/vaults/<name>"
+  # acs           = "/subscriptions/<sub>/resourceGroups/<rg>/providers/Microsoft.Communication/communicationServices/<name>"
+  # app-service   = "/subscriptions/<sub>/resourceGroups/<rg>/providers/Microsoft.Web/sites/<name>"
+  # containerapps = "/subscriptions/<sub>/resourceGroups/<rg>/providers/Microsoft.App/managedEnvironments/<name>"
+}
+# Platform metrics scope (default: this env's RG)
+# monitor_scopes = ["/subscriptions/<sub>/resourceGroups/<app-rg>"]
+# OTLP endpoint for apps outside AKS (IP must be free in the AKS node subnet)
+# otlp_dns = { zone_name = "<private-zone>", zone_resource_group = "<dns-rg>", ip = "10.x.x.x" }

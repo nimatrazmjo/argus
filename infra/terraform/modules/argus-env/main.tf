@@ -97,8 +97,9 @@ resource "azurerm_federated_identity_credential" "clickhouse" {
 locals {
   private_endpoints = merge(
     {
-      kv = { id = azurerm_key_vault.this.id, subresource = "vault", zone = var.private_dns_zone_ids.vault }
-      pg = { id = azurerm_postgresql_flexible_server.keycloak.id, subresource = "postgresqlServer", zone = var.private_dns_zone_ids.postgres }
+      kv  = { id = azurerm_key_vault.this.id, subresource = "vault", zone = var.private_dns_zone_ids.vault }
+      pg  = { id = azurerm_postgresql_flexible_server.keycloak.id, subresource = "postgresqlServer", zone = var.private_dns_zone_ids.postgres }
+      evh = { id = azurerm_eventhub_namespace.diag.id, subresource = "namespace", zone = var.private_dns_zone_ids.servicebus }
     },
     var.cold_storage_enabled ? {
       blob = { id = azurerm_storage_account.cold[0].id, subresource = "blob", zone = var.private_dns_zone_ids.blob }

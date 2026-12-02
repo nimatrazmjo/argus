@@ -35,7 +35,53 @@ subjects:
   - kind: ServiceAccount
     name: argus-collector
     namespace: {{ .Release.Namespace }}
+  - kind: ServiceAccount
+    name: argus-cluster-collector
+    namespace: {{ .Release.Namespace }}
 ---
+# argus-cluster collector: own SA so only it carries the Azure identity
+# (Event Hubs Data Receiver + Monitoring Reader), not every node collector.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: argus-cluster-collector
+  namespace: {{ .Release.Namespace }}
+  {{- with .Values.otel.azure.clientId }}
+  annotations:
+    azure.workload.identity/client-id: {{ . | quote }}
+  {{- end }}
+---
+{{- if .Values.otel.external.enabled }}
+{{- $ext := .Values.otel.external }}
+# Internal Azure LB for OTLP from Container Apps / App Service / Functions.
+apiVersion: v1
+kind: Service
+metadata:
+  name: argus-otlp-external
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    service.beta.kubernetes.io/azure-load-balancer-internal: "true"
+    {{- with $ext.subnet }}
+    service.beta.kubernetes.io/azure-load-balancer-internal-subnet: {{ . | quote }}
+    {{- end }}
+    {{- with $ext.loadBalancerIP }}
+    service.beta.kubernetes.io/azure-load-balancer-ipv4: {{ . | quote }}
+    {{- end }}
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Local
+  selector:
+    app.kubernetes.io/component: opentelemetry-collector
+    app.kubernetes.io/instance: {{ .Release.Namespace }}.argus-gateway
+  ports:
+    - name: otlp-grpc
+      port: {{ $ext.grpcPort }}
+      targetPort: {{ $ext.grpcPort }}
+    - name: otlp-http
+      port: {{ $ext.httpPort }}
+      targetPort: {{ $ext.httpPort }}
+---
+{{- end }}
 # OTel Auto-Instrumentation CR
 apiVersion: opentelemetry.io/v1alpha1
 kind: Instrumentation
@@ -120,13 +166,34 @@ spec:
         resources:
           requests:
             storage: {{ $gw.persistentQueue.size }}
+  {{- end }}
+  {{- $ext := .Values.otel.external }}
+  {{- if or $gw.persistentQueue.enabled (and $ext.enabled $ext.tls.secretName) }}
   volumeMounts:
+    {{- if $gw.persistentQueue.enabled }}
     - name: queue
       mountPath: /var/lib/otelcol/queue
+    {{- end }}
+    {{- if and $ext.enabled $ext.tls.secretName }}
+    - name: otlp-tls
+      mountPath: /etc/otlp-tls
+      readOnly: true
+    {{- end }}
+  {{- end }}
+  {{- if and $ext.enabled $ext.tls.secretName }}
+  volumes:
+    - name: otlp-tls
+      secret:
+        secretName: {{ $ext.tls.secretName }}
   {{- end }}
   env:
     - name: GOMEMLIMIT
       value: {{ include "argus.goMemLimit" $gw.resources.limits.memory | quote }}
+    {{- if $ext.enabled }}
+    - name: OTLP_INGEST_TOKEN
+      valueFrom:
+        secretKeyRef: {name: argus-otlp-secret, key: OTLP_INGEST_TOKEN}
+    {{- end }}
     - name: CLICKHOUSE_PASSWORD
       valueFrom:
         secretKeyRef:
@@ -140,12 +207,44 @@ spec:
             endpoint: 0.0.0.0:4317
           http:
             endpoint: 0.0.0.0:4318
+      {{- if $ext.enabled }}
+      # Outside-the-cluster workloads (internal LB). Token required.
+      otlp/external:
+        protocols:
+          grpc:
+            endpoint: 0.0.0.0:{{ $ext.grpcPort }}
+            auth: {authenticator: bearertokenauth/external}
+            {{- if $ext.tls.secretName }}
+            tls: {cert_file: /etc/otlp-tls/tls.crt, key_file: /etc/otlp-tls/tls.key, min_version: "1.2"}
+            {{- end }}
+          http:
+            endpoint: 0.0.0.0:{{ $ext.httpPort }}
+            auth: {authenticator: bearertokenauth/external}
+            {{- if $ext.tls.secretName }}
+            tls: {cert_file: /etc/otlp-tls/tls.crt, key_file: /etc/otlp-tls/tls.key, min_version: "1.2"}
+            {{- end }}
+      {{- end }}
 
     processors:
       resource/identity:
         attributes:
           - { key: deployment.environment, value: {{ .Values.environment | quote }}, action: upsert }
-          - { key: k8s.cluster.name, value: {{ .Values.cluster.name | quote }}, action: upsert }
+      # k8s.cluster.name only for in-cluster data; Azure-sourced records
+      # (argus.source=azure, set by argus-cluster) keep their Azure identity.
+      transform/cluster:
+        error_mode: ignore
+        trace_statements:
+          - context: resource
+            statements:
+              - set(attributes["k8s.cluster.name"], {{ .Values.cluster.name | quote }}) where attributes["argus.source"] == nil
+        metric_statements:
+          - context: resource
+            statements:
+              - set(attributes["k8s.cluster.name"], {{ .Values.cluster.name | quote }}) where attributes["argus.source"] == nil
+        log_statements:
+          - context: resource
+            statements:
+              - set(attributes["k8s.cluster.name"], {{ .Values.cluster.name | quote }}) where attributes["argus.source"] == nil
       memory_limiter:
         check_interval: 1s
         limit_percentage: 80
@@ -308,11 +407,20 @@ spec:
           max_interval: 30s
           # persistent queue: retry until SigNoz is back (bounded by disk)
           max_elapsed_time: {{ ternary "0s" "30s" $gw.persistentQueue.enabled }}
-    {{- if $gw.persistentQueue.enabled }}
+    {{- $gwExt := list }}
+    {{- if $gw.persistentQueue.enabled }}{{ $gwExt = append $gwExt "file_storage/queue" }}{{ end }}
+    {{- if $ext.enabled }}{{ $gwExt = append $gwExt "bearertokenauth/external" }}{{ end }}
+    {{- if $gwExt }}
     extensions:
+      {{- if $gw.persistentQueue.enabled }}
       file_storage/queue:
         directory: /var/lib/otelcol/queue
         create_directory: true
+      {{- end }}
+      {{- if $ext.enabled }}
+      bearertokenauth/external:
+        token: ${env:OTLP_INGEST_TOKEN}
+      {{- end }}
     {{- end }}
 
     service:
@@ -326,35 +434,63 @@ spec:
                   prometheus:
                     host: 0.0.0.0
                     port: 8888
-      {{- if $gw.persistentQueue.enabled }}
-      extensions: [file_storage/queue]
+      {{- if $gwExt }}
+      extensions: [{{ join ", " $gwExt }}]
       {{- end }}
+      {{- $exp := printf "[%sotlp/signoz]" (ternary "clickhouse, " "" .Values.otel.rawClickhouseExport.enabled) }}
       pipelines:
         traces:
           receivers: [otlp]
-          processors: [memory_limiter, resource/identity, k8sattributes, transform/redaction, transform/cardinality, batch]
-          exporters: [{{ if .Values.otel.rawClickhouseExport.enabled }}clickhouse, {{ end }}otlp/signoz]
+          processors: [memory_limiter, resource/identity, transform/cluster, k8sattributes, transform/redaction, transform/cardinality, batch]
+          exporters: {{ $exp }}
         metrics:
           receivers: [otlp]
-          processors: [memory_limiter, resource/identity, k8sattributes, transform/redaction, transform/cardinality, batch]
-          exporters: [{{ if .Values.otel.rawClickhouseExport.enabled }}clickhouse, {{ end }}otlp/signoz]
+          processors: [memory_limiter, resource/identity, transform/cluster, k8sattributes, transform/redaction, transform/cardinality, batch]
+          exporters: {{ $exp }}
         logs:
           receivers: [otlp]
-          processors: [memory_limiter, resource/identity, k8sattributes, filter/log_level, transform/redaction, transform/cardinality, batch]
-          exporters: [{{ if .Values.otel.rawClickhouseExport.enabled }}clickhouse, {{ end }}otlp/signoz]
+          processors: [memory_limiter, resource/identity, transform/cluster, k8sattributes, filter/log_level, transform/redaction, transform/cardinality, batch]
+          exporters: {{ $exp }}
+        {{- if $ext.enabled }}
+        # outside-cluster sources: env stamp + redaction, no k8s enrichment
+        traces/external:
+          receivers: [otlp/external]
+          processors: [memory_limiter, resource/identity, transform/redaction, transform/cardinality, batch]
+          exporters: {{ $exp }}
+        metrics/external:
+          receivers: [otlp/external]
+          processors: [memory_limiter, resource/identity, transform/redaction, transform/cardinality, batch]
+          exporters: {{ $exp }}
+        logs/external:
+          receivers: [otlp/external]
+          processors: [memory_limiter, resource/identity, filter/log_level, transform/redaction, transform/cardinality, batch]
+          exporters: {{ $exp }}
+        {{- end }}
 ---
 # OTel Cluster Collector: exactly one replica for cluster-scoped sources
 # (kube-state-metrics, k8s events, gateway self-metrics), so a scaled-out
 # gateway never duplicates them. Sends to the gateway (redaction, env stamp).
 apiVersion: opentelemetry.io/v1beta1
+{{- $az := .Values.otel.azure }}
+{{- $eh := and $az.eventHub.enabled true }}
+{{- $am := and $az.monitor.enabled true }}
+{{- if or $eh $am }}
+{{- $_ := required "otel.azure.clientId required for Event Hub / Azure Monitor" $az.clientId }}
+{{- $_ := required "otel.azure.tenantId required for Event Hub / Azure Monitor" $az.tenantId }}
+{{- end }}
 kind: OpenTelemetryCollector
 metadata:
   name: argus-cluster
   namespace: {{ .Release.Namespace }}
+  {{- if or $eh $am }}
+  labels:
+    azure.workload.identity/use: "true"   # copied to pods by the operator
+  {{- end }}
 spec:
-  mode: deployment
+  # statefulset: Event Hub checkpoint survives restarts (no gaps / replays)
+  mode: {{ ternary "statefulset" "deployment" $eh }}
   replicas: 1
-  serviceAccount: argus-collector
+  serviceAccount: argus-cluster-collector
   image: {{ include "argus.image" (list $ .Values.otel.collectorImage) }}
   imagePullPolicy: IfNotPresent
   {{- if .Values.scheduling.priorityClass.create }}
@@ -363,11 +499,66 @@ spec:
   resources:
     requests: {cpu: 50m, memory: 128Mi}
     limits: {cpu: 500m, memory: 512Mi}
+  {{- if $eh }}
+  podSecurityContext:
+    fsGroup: 10001
+  volumeClaimTemplates:
+    - metadata:
+        name: checkpoint
+      spec:
+        {{- with .Values.storage.storageClass.name }}
+        storageClassName: {{ . }}
+        {{- end }}
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests:
+            storage: 1Gi
+  volumeMounts:
+    - name: checkpoint
+      mountPath: /var/lib/otelcol/checkpoint
+  {{- end }}
   env:
     - name: GOMEMLIMIT
       value: "409MiB"
   config:
+    {{- if or $eh $am }}
+    extensions:
+      azure_auth:
+        workload_identity:
+          client_id: {{ $az.clientId | quote }}
+          tenant_id: {{ $az.tenantId | quote }}
+          federated_token_file: /var/run/secrets/azure/tokens/azure-identity-token
+      {{- if $eh }}
+      file_storage/checkpoint:
+        directory: /var/lib/otelcol/checkpoint
+        create_directory: true
+      {{- end }}
+    {{- end }}
     receivers:
+      {{- if $eh }}
+      # PaaS diagnostic logs (diagnostic settings -> Event Hub, private endpoint)
+      azure_event_hub:
+        event_hub:
+          namespace: {{ required "otel.azure.eventHub.namespace required" $az.eventHub.namespace | quote }}
+          name: {{ $az.eventHub.name | quote }}
+        group: {{ $az.eventHub.consumerGroup | quote }}
+        auth: azure_auth
+        storage: file_storage/checkpoint
+        format: azure
+        apply_semantic_conventions: true
+      {{- end }}
+      {{- if $am }}
+      # Azure platform metrics (ARM / Azure Monitor API)
+      azure_monitor:
+        subscription_ids: [{{ required "otel.azure.monitor.subscriptionId required" $az.monitor.subscriptionId | quote }}]
+        {{- with $az.monitor.resourceGroups }}
+        resource_groups: {{ toJson . }}
+        {{- end }}
+        services: {{ toJson $az.monitor.services }}
+        collection_interval: {{ $az.monitor.interval }}
+        auth:
+          authenticator: azure_auth
+      {{- end }}
       prometheus:
         config:
           scrape_configs:
@@ -407,6 +598,12 @@ spec:
       batch:
         timeout: 5s
         send_batch_size: 1024
+      {{- if or $eh $am }}
+      # gateway skips k8s.cluster.name for these (Azure resource identity instead)
+      resource/azure:
+        attributes:
+          - { key: argus.source, value: azure, action: upsert }
+      {{- end }}
     exporters:
       otlp/gateway:
         endpoint: "argus-gateway-collector.{{ .Release.Namespace }}.svc.cluster.local:4317"
@@ -417,15 +614,30 @@ spec:
         retry_on_failure:
           enabled: true
     service:
+      {{- if or $eh $am }}
+      extensions: [azure_auth{{ if $eh }}, file_storage/checkpoint{{ end }}]
+      {{- end }}
       pipelines:
         metrics:
           receivers: [prometheus]
           processors: [memory_limiter, batch]
           exporters: [otlp/gateway]
+        {{- if $am }}
+        metrics/azure:
+          receivers: [azure_monitor]
+          processors: [memory_limiter, resource/azure, batch]
+          exporters: [otlp/gateway]
+        {{- end }}
         {{- if .Values.otel.k8sEvents.enabled }}
         logs:
           receivers: [k8sobjects]
           processors: [memory_limiter, batch]
+          exporters: [otlp/gateway]
+        {{- end }}
+        {{- if $eh }}
+        logs/azure:
+          receivers: [azure_event_hub]
+          processors: [memory_limiter, resource/azure, batch]
           exporters: [otlp/gateway]
         {{- end }}
 ---

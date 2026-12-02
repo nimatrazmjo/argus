@@ -40,11 +40,12 @@ variable "private_endpoint_subnet_id" {
 }
 
 variable "private_dns_zone_ids" {
-  description = "Existing private DNS zone IDs: vault (privatelink.vaultcore.azure.net), blob (privatelink.blob.core.windows.net), postgres (privatelink.postgres.database.azure.com)."
+  description = "Existing private DNS zone IDs: vault (privatelink.vaultcore.azure.net), blob (privatelink.blob.core.windows.net), postgres (privatelink.postgres.database.azure.com), servicebus (privatelink.servicebus.windows.net)."
   type = object({
-    vault    = string
-    blob     = string
-    postgres = string
+    vault      = string
+    blob       = string
+    postgres   = string
+    servicebus = string # privatelink.servicebus.windows.net (Event Hub)
   })
 }
 
@@ -93,4 +94,33 @@ variable "smtp_password" {
 variable "tags" {
   type    = map(string)
   default = {}
+}
+
+variable "diagnostic_resource_ids" {
+  description = "PaaS resources whose diagnostic logs go to Argus (name => resource ID): PostgreSQL, Redis, App Gateway WAF, Key Vault, Communication Services, App Service / Functions, Container Apps environments."
+  type        = map(string)
+  default     = {}
+}
+
+variable "monitor_scopes" {
+  description = "Scopes (RG / subscription IDs) the collector may read Azure Monitor platform metrics from. Default: this env's resource group."
+  type        = list(string)
+  default     = []
+}
+
+variable "eventhub_capacity" {
+  description = "Event Hub namespace throughput units."
+  type        = number
+  default     = 1
+}
+
+variable "otlp_dns" {
+  description = "Optional private DNS A record for the OTLP internal LB (apps outside AKS send here)."
+  type = object({
+    zone_name           = string
+    zone_resource_group = string
+    record              = optional(string, "otlp-argus")
+    ip                  = string # also ARGUS_OTLP_LB_IP for the chart
+  })
+  default = null
 }
