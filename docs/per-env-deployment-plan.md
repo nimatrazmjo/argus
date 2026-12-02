@@ -138,23 +138,14 @@ Audit/security logs (k8s audit, Entra/Okta sign-ins, KV access, **Argus access l
 
 **Test:** `scripts/test-chart-render.sh` (157); `scripts/test-alerting-flow.sh` (real SigNoz + ClickHouse + maildev + fake Teams: all rules accepted, Teams + email delivered, routing stored, idempotent, prune). Collector configs pass `otelcol validate`.
 
-## Phase 5 — Terraform (new repo / folder `infra/terraform`)
+## Phase 5 — Terraform (`infra/terraform`, applied by hand) ✅
 
-Per env workspace/stack (`envs/dev`, `envs/staging`, `envs/prod`), shared modules:
+- `modules/argus-env` + roots `envs/{dev,staging,prod}`; state: `azurerm` backend in an existing storage account (`backend.hcl`, git-ignored). Resources in the existing RG; existing PE subnet + private DNS zones. Helm not in Terraform — `terraform output deploy_env` feeds `deploy.sh`.
+- Creates: Key Vault (RBAC, purge protection, private) with every chart secret (written via ARM/azapi — no data-plane access needed; values in state), UAMI + federated credential for `argus-secrets-sync`; PostgreSQL flexible for Keycloak (private; prod zone-redundant HA); prod: ZRS keyless storage account + `argus-cold` + ClickHouse UAMI/FIC/Blob role; optional tainted `argusdata` node pool.
+- Plan fails unless AKS has OIDC issuer, workload identity, Key Vault CSI add-on.
+- Deferred to Phase 6/7: Event Hub, diagnostic settings, OTLP ILB/NSG, audit Log Analytics, KV diagnostic logs.
 
-| Module | Creates |
-|---|---|
-| `state-bootstrap` | Storage account + container for TF state (per env, private) |
-| `argus-identity` | UAMIs (ClickHouse blob, azure_monitor receiver, KV CSI) + federated creds to AKS OIDC issuer |
-| `argus-storage` | Storage account (ZRS, TLS1.2, no public, soft delete), cold + backup containers, private endpoints |
-| `argus-keyvault` | KV (RBAC, purge protection, private endpoint), generated secrets |
-| `argus-eventhub` | Namespace + hub, private endpoint, consumer group |
-| `argus-diagnostics` | Diagnostic settings on Postgres, Redis, AppGW WAF, KV, ACS → Event Hub |
-| `argus-network` | Private DNS record for OTLP ILB, NSG rules (ILB 4317/4318 from VNet-integrated subnets only) |
-| `argus-nodepool` | Optional tainted node pool (PROD only) |
-| `argus-audit` | Log Analytics workspace (≥1y) for access/audit logs |
-
-Prereq: AKS has `--enable-oidc-issuer --enable-workload-identity` + Secrets Store CSI addon (check per cluster).
+**Test:** `terraform validate` (module + 3 roots), `tflint`, `terraform test` with mocked providers (4 runs: dev/prod resource sets, private-only flags, FIC subjects, secret names vs chart, AKS pre-check failures).
 
 ## Phase 6 — Non-AKS + PaaS ingestion
 

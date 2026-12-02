@@ -1,0 +1,6 @@
+# Copy to backend.hcl (git-ignored). Existing state storage account; Entra auth.
+resource_group_name  = "<state-rg>"
+storage_account_name = "<state-account>"
+container_name       = "tfstate"
+key                  = "argus/staging.tfstate"
+use_azuread_auth     = true

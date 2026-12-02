@@ -1,0 +1,11 @@
+# Copy to terraform.tfvars (git-ignored). Secrets via env:
+#   export TF_VAR_teams_webhook_url=...  TF_VAR_smtp_password=...
+subscription_id            = "<subscription-guid>"
+resource_group_name        = "<existing-rg>"
+aks_name                   = "<aks-cluster>"
+private_endpoint_subnet_id = "/subscriptions/<sub>/resourceGroups/<rg>/providers/Microsoft.Network/virtualNetworks/<vnet>/subnets/<pe-subnet>"
+private_dns_zone_ids = {
+  vault    = "/subscriptions/<sub>/resourceGroups/<dns-rg>/providers/Microsoft.Network/privateDnsZones/privatelink.vaultcore.azure.net"
+  blob     = "/subscriptions/<sub>/resourceGroups/<dns-rg>/providers/Microsoft.Network/privateDnsZones/privatelink.blob.core.windows.net"
+  postgres = "/subscriptions/<sub>/resourceGroups/<dns-rg>/providers/Microsoft.Network/privateDnsZones/privatelink.postgres.database.azure.com"
+}

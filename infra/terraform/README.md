@@ -1,0 +1,60 @@
+# Argus — Terraform (per environment, applied by hand)
+
+One root per environment (`envs/dev`, `envs/staging`, `envs/prod`) using
+`modules/argus-env`. Nothing is shared between environments. The Helm chart is
+**not** deployed by Terraform — `deploy.sh` / helmfile consume the `deploy_env`
+output.
+
+## What it creates (in the existing resource group)
+
+| | dev | staging | prod |
+|---|---|---|---|
+| Key Vault (RBAC, purge protection, private endpoint) + all chart secrets | ✅ | ✅ | ✅ |
+| UAMI `kvsync` + federated credential → `argus-secrets-sync` SA | ✅ | ✅ | ✅ |
+| PostgreSQL flexible (Keycloak), private endpoint | B1ms | B2s | D2ds_v5, zone-redundant HA |
+| Storage account (ZRS, keyless) + `argus-cold` + UAMI `clickhouse` | – | – | ✅ |
+| Tainted node pool `argusdata` (ClickHouse + Keeper) | – | – | opt-in |
+
+Existing inputs: resource group, AKS cluster, private-endpoint subnet, private
+DNS zones (`privatelink.vaultcore.azure.net`, `privatelink.blob.core.windows.net`,
+`privatelink.postgres.database.azure.com`).
+
+Pre-checks fail the plan unless the AKS cluster has the OIDC issuer, workload
+identity and the Key Vault Secrets Store CSI add-on.
+
+## Run
+
+```bash
+cd envs/prod
+cp backend.hcl.example backend.hcl            # existing state storage account
+cp terraform.tfvars.example terraform.tfvars  # ids of existing resources
+export TF_VAR_teams_webhook_url='https://...' TF_VAR_smtp_password='...'
+
+terraform init -backend-config=backend.hcl
+terraform plan -out tfplan
+terraform apply tfplan
+
+# chart deploy inputs
+eval "$(terraform output -json deploy_env | python3 -c 'import json,sys; [print(f"export {k}={v!r}") for k,v in json.load(sys.stdin).items()]')"
+```
+
+Then set the remaining (non-Terraform) chart inputs — `ARGUS_INGRESS_HOST`,
+`ARGUS_OKTA_*`, `ARGUS_SIGNOZ_ADMIN_EMAIL`, `ARGUS_ALERT_EMAILS`, `ARGUS_SMTP_*` —
+and run `./deploy.sh --env prod`.
+
+## Notes
+
+- Secrets are written via ARM (`azapi`), so apply needs no network path to the
+  private Key Vault. **Secret values are in Terraform state**: the state account
+  must be private, Entra-auth only, and readable by the Argus operators only.
+- Rotating a secret: `terraform apply -replace='module.argus.random_password.generated["<name>"]'`,
+  then restart the consuming pods (CSI sync).
+- Keycloak uses the PostgreSQL admin login (`keycloak`); TLS `verify-full`.
+
+## Tests (offline)
+
+```bash
+cd modules/argus-env && terraform init -backend=false && terraform test
+```
+Mocked providers: dev/prod resource sets, private-only settings, FIC subjects,
+secret names vs the chart, and the AKS pre-checks.
