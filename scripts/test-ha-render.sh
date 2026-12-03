@@ -9,6 +9,8 @@
 #   - applies argus-retention once -> TTL identical on both replicas
 # Needs: helm, docker, awk.
 set -euo pipefail
+# grep -q quits early -> SIGPIPE upstream -> pipefail flakes; read all input first
+gq() { local in; in=$(cat); grep -q "$@" <<<"$in"; }
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 val() { awk -v k="$1:" '$1==k{print $2; exit}' "$ROOT/charts/argus/values.yaml"; }
@@ -51,7 +53,7 @@ EOF
 docker create --name "$K" --network "$NET" "$K_IMG" >/dev/null
 docker cp "$WORK/keeper.xml" "$K:/etc/clickhouse-keeper/keeper_config.xml"
 docker start "$K" >/dev/null
-for _ in $(seq 1 30); do docker exec "$K" bash -c "echo ruok | nc -w1 127.0.0.1 9181" 2>/dev/null | grep -q imok && break; sleep 2; done
+for _ in $(seq 1 30); do docker exec "$K" bash -c "echo ruok | nc -w1 127.0.0.1 9181" 2>/dev/null | gq imok && break; sleep 2; done
 for i in 0 1; do
   h="chi-argus-clickhouse-argus-cluster-0-$i"
   cat > "$WORK/node$i.xml" <<EOF

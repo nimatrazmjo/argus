@@ -6,6 +6,8 @@
 # failure path logged + non-zero exit. Workload identity is NOT covered (Azurite
 # uses an account key). Needs: docker, helm.
 set -euo pipefail
+# grep -q quits early -> SIGPIPE upstream -> pipefail flakes; read all input first
+gq() { local in; in=$(cat); grep -q "$@" <<<"$in"; }
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
@@ -59,7 +61,7 @@ docker network create "$NET" >/dev/null
 docker run -d --name "$AZ" --network "$NET" mcr.microsoft.com/azure-storage/azurite:latest \
   azurite-blob --blobHost 0.0.0.0 --skipApiVersionCheck --loose >/dev/null
 start_ch "$CH"
-q "$CH" "SELECT metadata_type FROM system.disks WHERE name = 'azure_backup'" | grep -q Plain && ok "azure_backup disk is plain" || fail "disk"
+q "$CH" "SELECT metadata_type FROM system.disks WHERE name = 'azure_backup'" | gq Plain && ok "azure_backup disk is plain" || fail "disk"
 
 q "$CH" "CREATE DATABASE signoz_logs"
 q "$CH" "CREATE TABLE signoz_logs.logs (ts DateTime, body String) ENGINE = MergeTree ORDER BY ts"
@@ -85,7 +87,7 @@ echo "== failure path"
 docker stop "$AZ" >/dev/null
 if run "$CH" > "$WORK/r3" 2>&1; then cat "$WORK/r3"; fail "backup with storage down should fail"; fi
 ok "storage down -> non-zero exit"
-q "$CH" "SELECT status FROM argus_ops.backup_log ORDER BY ts DESC LIMIT 1" | grep -q BACKUP_FAILED \
+q "$CH" "SELECT status FROM argus_ops.backup_log ORDER BY ts DESC LIMIT 1" | gq BACKUP_FAILED \
   && ok "failure logged in backup_log" || { cat "$WORK/r3"; fail "failure not logged"; }
 
 echo "PASS: $PASS checks"

@@ -6,6 +6,8 @@
 # and logs carrying PII, and fails if any PII string reaches the exporter output.
 # Needs: helm, docker, curl, awk.
 set -euo pipefail
+# grep -q quits early -> SIGPIPE upstream -> pipefail flakes; read all input first
+gq() { local in; in=$(cat); grep -q "$@" <<<"$in"; }
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 IMAGE="$(awk '/collectorImage:/{print $2; exit}' "$ROOT/charts/argus/values.yaml")"
@@ -54,8 +56,8 @@ docker create --name "$NAME" -p "127.0.0.1:${PORT}:4318" "$IMAGE" \
 docker cp "$WORK/config.yaml" "$NAME:/etc/otelcol-contrib/config.yaml"
 docker start "$NAME" >/dev/null
 for _ in $(seq 1 30); do
-  docker logs "$NAME" 2>&1 | grep -q "Everything is ready" && break
-  docker ps -q -f name="$NAME" | grep -q . || { docker logs "$NAME" 2>&1 | tail -5; fail "collector exited"; }
+  docker logs "$NAME" 2>&1 | gq "Everything is ready" && break
+  docker ps -q -f name="$NAME" | gq . || { docker logs "$NAME" 2>&1 | tail -5; fail "collector exited"; }
   sleep 1
 done
 
@@ -82,15 +84,15 @@ OUT="$(docker logs "$NAME" 2>&1 | grep -v 'parser_collection.go')"
 
 # 4. Assert
 LEAKS='123-45-6789|987-65-4321|jane\.doe@county|bob@x\.org|a\.b@c\.gov|z@y\.com|555-0199|4111.1111.1111.1111|hunter2|s3cr3tvalue'
-if echo "$OUT" | grep -Eq "$LEAKS"; then
+if echo "$OUT" | gq -E "$LEAKS"; then
   echo "$OUT" | grep -E "$LEAKS" >&2
   fail "PII reached exporter"
 fi
 for tag in REDACTED_SSN REDACTED_EMAIL REDACTED_PHONE REDACTED_PAN; do
-  echo "$OUT" | grep -q "$tag" || fail "no $tag in output (pipeline not exercised?)"
+  echo "$OUT" | gq "$tag" || fail "no $tag in output (pipeline not exercised?)"
 done
-echo "$OUT" | grep -q 'deployment.environment: Str(test-env)' || fail "deployment.environment not stamped"
-echo "$OUT" | grep -q 'k8s.cluster.name: Str(test-cluster)'    || fail "k8s.cluster.name not stamped"
+echo "$OUT" | gq 'deployment.environment: Str(test-env)' || fail "deployment.environment not stamped"
+echo "$OUT" | gq 'k8s.cluster.name: Str(test-cluster)'    || fail "k8s.cluster.name not stamped"
 [ "$(echo "$OUT" | grep -c 'deployment.environment: Str(test-env)')" -ge 3 ] || fail "env stamp missing on some signal"
 
 echo "PASS: redaction (traces, metrics, logs, resource) + env stamping"

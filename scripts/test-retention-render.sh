@@ -9,6 +9,8 @@
 #   - second run is a no-op (idempotent)
 # Needs: helm, docker, awk.
 set -euo pipefail
+# grep -q quits early -> SIGPIPE upstream -> pipefail flakes; read all input first
+gq() { local in; in=$(cat); grep -q "$@" <<<"$in"; }
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 val() { awk -v k="$1:" '$1==k{print $2; exit}' "$ROOT/charts/argus/values.yaml"; }
@@ -85,11 +87,11 @@ run() { docker exec -e CH_HOST=localhost -e CLICKHOUSE_PASSWORD=t "$CH" bash /et
 out1="$(run)" || { echo "$out1"; fail "apply run 1"; }
 echo "$out1" | tail -1
 out2="$(run)" || { echo "$out2"; fail "apply run 2"; }
-echo "$out2" | grep -q 'retention: 0 change(s), fail=0' || { echo "$out2"; fail "second run not a no-op"; }
+echo "$out2" | gq 'retention: 0 change(s), fail=0' || { echo "$out2"; fail "second run not a no-op"; }
 
 # 6. assert live state
 ttl() { q "SELECT engine_full FROM system.tables WHERE database='$1' AND name='$2'"; }
-expect() { ttl "$1" "$2" | grep -qF -- "$3" || fail "$1.$2: want '$3' in: $(ttl "$1" "$2" | grep -o 'TTL.*')"; }
+expect() { ttl "$1" "$2" | gq -F -- "$3" || fail "$1.$2: want '$3' in: $(ttl "$1" "$2" | grep -o 'TTL.*')"; }
 expect signoz_traces signoz_index_v3 "toIntervalSecond(2592000), toDateTime(timestamp) + toIntervalSecond(604800) TO VOLUME 'cold'"
 expect signoz_traces signoz_spans    "toIntervalSecond(2592000), toDateTime(timestamp) + toIntervalSecond(604800) TO VOLUME 'cold'"
 expect signoz_traces signoz_index_v3 "storage_policy = 'tiered'"
@@ -105,7 +107,7 @@ for t in logs_v2 distributed_logs_v2 logs_v2_resource distributed_logs_v2_resour
   [ "$(q "SELECT default_expression FROM system.columns WHERE database='signoz_logs' AND table='$t' AND name='_retention_days_cold'")" = 30 ] || fail "$t _retention_days_cold"
 done
 # metrics raw: no cold move, policy untouched
-ttl signoz_metrics samples_v4 | grep -q "TO VOLUME" && fail "samples_v4 should not tier"
+ttl signoz_metrics samples_v4 | gq "TO VOLUME" && fail "samples_v4 should not tier"
 
 # 7. data actually moves: old trace row lands on cold, older one is deleted
 q "INSERT INTO signoz_logs.logs_v2 (ts_bucket_start, resource_fingerprint, timestamp, id, body)
