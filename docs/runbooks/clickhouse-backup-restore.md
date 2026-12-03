@@ -1,0 +1,89 @@
+# ClickHouse backup & restore
+
+One Argus per env; each env backs up to its own storage account
+(`stargusbk<env><sfx>`, Terraform `backup.tf`). Nothing crosses envs.
+
+## How backups work
+
+| | |
+|---|---|
+| Job | CronJob `argus-backup`, daily `41 2 * * *` UTC (`ARGUS_BACKUP_SCHEDULE`) |
+| Kind | **full** if no successful full in the last 6 days, else **incremental** against that full. Restore = full + one incremental. |
+| Runs on | replica 0 (`chi-argus-clickhouse-argus-cluster-0-0`); replicated data is the same on every replica |
+| Target | ClickHouse disk `azure_backup` → container `argus-backup`, plain layout (real file names, no local metadata: any server can restore) |
+| Auth | workload identity `clickhouse` SA → UAMI `id-argus-<env>-clickhouse` (Storage Blob Data Contributor). No keys. |
+| Contents | every database except `system`, `information_schema`, `argus_ops` |
+| Log | `argus_ops.backup_log` (replicated, 60-day TTL) |
+| Immutability | every blob version WORM for `retention_days` (version-level, **Unlocked**) |
+| Expiry | Blob lifecycle deletes at `retention_days + 7` (dev 7 → 14, staging 14 → 21, prod 35 → 42) |
+| Alerts | `K8sJobFailed` (any failed run), `ArgusBackupStale` (no success in 36h, critical → Teams + email) |
+
+Restore window = `retention_days`. Backups never hold data older than
+`retention_days + 7` + the table's own TTL — PII does not outlive policy by more
+than that.
+
+## Check status
+
+```bash
+NS=argus-system
+CH() { kubectl -n $NS exec chi-argus-clickhouse-argus-cluster-0-0-0 -- clickhouse-client --password "$(kubectl -n $NS get secret argus-clickhouse-secret -o jsonpath='{.data.CLICKHOUSE_PASSWORD}' | base64 -d)" -q "$1"; }
+CH "SELECT ts, name, kind, base, status, formatReadableSize(bytes), error FROM argus_ops.backup_log ORDER BY ts DESC LIMIT 10 FORMAT PrettyCompact"
+kubectl -n $NS get cronjob argus-backup; kubectl -n $NS logs job/<last-job>
+```
+
+Run one now: `kubectl -n $NS create job --from=cronjob/argus-backup argus-backup-manual-$(date +%s)`
+
+## Restore
+
+Pick a `BACKUP_CREATED` row. Restoring an `incr/...` name pulls its base full
+automatically (base must still exist — within the restore window it does).
+
+**Side-by-side (preferred, no downtime)** — restore into new names, inspect, then swap:
+
+```bash
+B="incr/20261203T024100Z"
+CH "RESTORE DATABASE signoz_logs AS signoz_logs_restore FROM Disk('azure_backup', '$B')"
+CH "SELECT count() FROM signoz_logs_restore.logs_v2"
+```
+
+Replicated tables restore with new ZooKeeper paths under `AS`; drop the
+`_restore` databases when done (`DROP DATABASE signoz_logs_restore ON CLUSTER cluster SYNC`).
+
+**In place (data loss / cluster rebuilt)**:
+
+1. Stop writers: `kubectl -n $NS scale deploy/signoz-otel-collector --replicas=0` (gateway keeps buffering on its persistent queue).
+2. Per database: `CH "DROP DATABASE <db> ON CLUSTER cluster SYNC"` then
+   `CH "RESTORE DATABASE <db> ON CLUSTER cluster FROM Disk('azure_backup', '$B')"`.
+3. Scale `signoz-otel-collector` back; `kubectl -n $NS create job --from=cronjob/argus-retention argus-retention-after-restore` re-applies TTLs.
+4. Nothing else: the next run takes an incremental against the existing full
+   (or a full if `backup_log` was lost with the cluster).
+
+## Restore drill (quarterly, every env)
+
+1. Pick the newest `incr/` from `backup_log`.
+2. Side-by-side restore `signoz_logs`, `signoz_traces`, `signoz_metrics` with `AS <db>_drill`.
+3. Compare `count()` of a few tables with the live ones for the backup's day.
+4. Drop the `_drill` databases. Record date, backup name, duration, row counts.
+
+Offline proof of the mechanics (chart script, Azurite, fresh-server restore):
+`scripts/test-backup-restore.sh`.
+
+## Lock immutability (after the first successful drill)
+
+Version-level immutability is created **Unlocked** (can still be shortened).
+Locking is irreversible — not even subscription owners can delete versions
+before they expire:
+
+```bash
+az storage account update -g <rg> -n stargusbk<env><sfx> --immutability-state Locked
+```
+
+Then set `immutability_policy.state = "Locked"` in `backup.tf` so Terraform matches.
+
+## Not backed up
+
+- SigNoz sqlite PVC (users, dashboards, saved views). Alert rules come from git
+  (`deploy/alerting/baseline-rules.json`). Export dashboards as JSON after changes.
+- Keycloak: realm is rebuilt from the chart; its PostgreSQL has Azure PITR
+  (`postgres.backup_retention_days`).
+- Keeper: rebuilt from ClickHouse on restore.

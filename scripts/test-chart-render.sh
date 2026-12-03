@@ -12,7 +12,7 @@ export ARGUS_OKTA_SSO_URL=https://okta.test/app/x/sso/saml ARGUS_OKTA_ISSUER=htt
   ARGUS_OKTA_METADATA_URL=https://okta.test/app/x/sso/saml/metadata ARGUS_OKTA_GROUPS="argus-admins, argus-viewers" \
   ARGUS_KC_DB_HOST=pg.test.postgres.database.azure.com ARGUS_SIGNOZ_ADMIN_EMAIL=admin@agency.test \
   ARGUS_ALERT_EMAILS="ops@agency.test, oncall@agency.test" ARGUS_SMTP_HOST=smtp.agency.test ARGUS_SMTP_FROM=argus@agency.test ARGUS_SMTP_USER=argus \
-  ARGUS_COLLECTOR_CLIENT_ID=coll-client ARGUS_EVENTHUB_NAMESPACE=evh-test.servicebus.windows.net ARGUS_MONITOR_SUBSCRIPTION_ID=sub-test
+  ARGUS_COLLECTOR_CLIENT_ID=coll-client ARGUS_BACKUP_ACCOUNT=stbk ARGUS_EVENTHUB_NAMESPACE=evh-test.servicebus.windows.net ARGUS_MONITOR_SUBSCRIPTION_ID=sub-test
 
 PASS=0
 ok()   { echo "  ok   $*"; PASS=$((PASS + 1)); }
@@ -196,6 +196,27 @@ np "$out" argus-otlp-external | grep -q '10.50.0.0/16' && ! np "$out" argus-otlp
 has "$WORK/default.yaml" '^kind: NetworkPolicy' && fail "local: NetworkPolicy rendered" || ok "local: no NetworkPolicy"
 helm template a charts/argus --set networkPolicy.enabled=true --set otel.rawClickhouseExport.enabled=true 2>/dev/null \
   | awk '/name: argus-clickhouse$/,/^---/' | grep -q 'argus-system.argus-gateway\|a.argus-gateway\|default.argus-gateway' && ok "raw export: gateway may reach ClickHouse" || fail "raw export gateway"
+
+echo "== backups (phase 7)"
+for env in dev staging prod; do
+  out="$WORK/$env.yaml"
+  has "$out" '^  name: argus-backup$' && ok "$env: backup CronJob" || fail "$env: no backup CronJob"
+  has "$out" '<metadata_type>plain</metadata_type>' && has "$out" 'https://stbk.blob.core.windows.net' && ok "$env: plain azure_backup disk on backup account" || fail "$env: backup disk"
+  has "$out" '<allowed_disk>azure_backup</allowed_disk>' && ok "$env: backup disk allowed" || fail "$env: allowed_disk"
+  awk '/name: clickhouse-template/,/containers:/' "$out" | grep -q 'serviceAccountName: clickhouse' && ok "$env: ClickHouse workload identity" || fail "$env: CH identity"
+  np "$out" argus-clickhouse | grep -q 'app.kubernetes.io/name: argus-backup$' && ok "$env: backup job may reach ClickHouse" || fail "$env: backup netpol"
+done
+has "$WORK/default.yaml" 'name: argus-backup$' && fail "local: backup rendered" || ok "local: no backup"
+out="$WORK/dev-nobackup.yaml"
+( unset ARGUS_BACKUP_ACCOUNT; ARGUS_BACKUP=off ARGUS_CLUSTER_NAME=p ARGUS_INGRESS_HOST=h ARGUS_KV_NAME=k ARGUS_KV_TENANT_ID=t ARGUS_KV_CLIENT_ID=c ARGUS_CH_CLIENT_ID=x \
+  helmfile -e dev -l name=argus template --skip-deps 2>/dev/null > "$out" )
+[ -s "$out" ] && ! has "$out" 'name: argus-backup$' && ! has "$out" 'azure_backup' && ok "ARGUS_BACKUP=off disables backup (no account needed)" || fail "ARGUS_BACKUP=off"
+( unset ARGUS_BACKUP_ACCOUNT; ARGUS_CLUSTER_NAME=p ARGUS_INGRESS_HOST=h ARGUS_KV_NAME=k ARGUS_KV_TENANT_ID=t ARGUS_KV_CLIENT_ID=c ARGUS_CH_CLIENT_ID=x \
+  helmfile -e dev -l name=argus template --skip-deps >/dev/null 2>&1 ) && fail "dev without ARGUS_BACKUP_ACCOUNT should fail" || ok "backup requires ARGUS_BACKUP_ACCOUNT"
+helm template a charts/argus --set backup.enabled=true --set backup.azure.storageAccount=s >/dev/null 2>&1 \
+  && fail "backup without identity should fail" || ok "backup requires clickhouse.azureClientId"
+python3 -I -c "import json,sys; r=[x for x in json.load(open(sys.argv[1]))['rules'] if x['alert']=='ArgusBackupStale']; assert r and 'argus-backup' in r[0]['condition']['compositeQuery']['queries'][0]['spec']['query']" deploy/alerting/baseline-rules.json \
+  && ok "ArgusBackupStale alert" || fail "stale backup alert"
 
 echo "== local env"
 out="$WORK/default.yaml"

@@ -50,9 +50,24 @@ variable "private_dns_zone_ids" {
 }
 
 variable "cold_storage_enabled" {
-  description = "Create the Blob cold tier (storage account + ClickHouse identity). Plan: prod only."
+  description = "Create the Blob cold tier storage account. Plan: prod only."
   type        = bool
   default     = false
+}
+
+variable "backup" {
+  description = "ClickHouse backups to a separate version-level immutable storage account (all envs)."
+  type = object({
+    enabled           = optional(bool, true)
+    retention_days    = optional(number, 14) # restore window; blobs deleted at +7d
+    immutability_days = optional(number)     # default = retention_days
+    replication       = optional(string, "ZRS")
+  })
+  default = {}
+  validation {
+    condition     = var.backup.retention_days >= 7
+    error_message = "backup.retention_days must be >= 7 (weekly full)."
+  }
 }
 
 variable "postgres" {

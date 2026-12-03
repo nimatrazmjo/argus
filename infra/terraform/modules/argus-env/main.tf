@@ -23,6 +23,7 @@ locals {
   names = {
     kv    = "kv-argus-${var.env}-${local.sfx}"
     sa    = "stargus${var.env}${local.sfx}"
+    sa_bk = "stargusbk${var.env}${local.sfx}"
     pg    = "psql-argus-${var.env}-${local.sfx}"
     id_kv = "id-argus-${var.env}-kvsync"
     id_ch = "id-argus-${var.env}-clickhouse"
@@ -74,8 +75,8 @@ resource "azurerm_federated_identity_credential" "kv_sync" {
   depends_on                = [terraform_data.aks_prereqs]
 }
 
+# ClickHouse: cold tier (prod) + backups (every env).
 resource "azurerm_user_assigned_identity" "clickhouse" {
-  count               = var.cold_storage_enabled ? 1 : 0
   name                = local.names.id_ch
   resource_group_name = var.resource_group_name
   location            = var.location
@@ -83,13 +84,22 @@ resource "azurerm_user_assigned_identity" "clickhouse" {
 }
 
 resource "azurerm_federated_identity_credential" "clickhouse" {
-  count                     = var.cold_storage_enabled ? 1 : 0
   name                      = "argus-clickhouse"
-  user_assigned_identity_id = azurerm_user_assigned_identity.clickhouse[0].id
+  user_assigned_identity_id = azurerm_user_assigned_identity.clickhouse.id
   issuer                    = local.fic_issuer
   subject                   = "system:serviceaccount:${var.namespace}:clickhouse"
   audience                  = local.fic_audience
   depends_on                = [terraform_data.aks_prereqs]
+}
+
+moved {
+  from = azurerm_user_assigned_identity.clickhouse[0]
+  to   = azurerm_user_assigned_identity.clickhouse
+}
+
+moved {
+  from = azurerm_federated_identity_credential.clickhouse[0]
+  to   = azurerm_federated_identity_credential.clickhouse
 }
 
 # --- Private endpoints ----------------------------------------------------
@@ -103,6 +113,9 @@ locals {
     },
     var.cold_storage_enabled ? {
       blob = { id = azurerm_storage_account.cold[0].id, subresource = "blob", zone = var.private_dns_zone_ids.blob }
+    } : {},
+    var.backup.enabled ? {
+      backup = { id = azurerm_storage_account.backup[0].id, subresource = "blob", zone = var.private_dns_zone_ids.blob }
     } : {}
   )
 }

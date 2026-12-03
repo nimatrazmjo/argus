@@ -375,6 +375,69 @@
       "disabled": false
     },
     {
+      "alert": "ArgusBackupStale",
+      "ruleType": "promql_rule",
+      "alertType": "METRIC_BASED_ALERT",
+      "condition": {
+        "thresholds": {
+          "kind": "basic",
+          "spec": [
+            {
+              "name": "critical",
+              "target": 129600,
+              "matchType": "all_the_times",
+              "op": "above",
+              "channels": [
+                "argus-teams",
+                "argus-email"
+              ]
+            }
+          ]
+        },
+        "compositeQuery": {
+          "queryType": "promql",
+          "panelType": "graph",
+          "queries": [
+            {
+              "type": "promql",
+              "spec": {
+                "name": "A",
+                "query": "time() - max by (namespace) (kube_cronjob_status_last_successful_time{cronjob=\"argus-backup\"})"
+              }
+            }
+          ]
+        },
+        "selectedQueryName": "A"
+      },
+      "evaluation": {
+        "kind": "rolling",
+        "spec": {
+          "evalWindow": "15m0s",
+          "frequency": "5m0s"
+        }
+      },
+      "labels": {
+        "managed_by": "argus-sync",
+        "team": "platform"
+      },
+      "annotations": {
+        "summary": "No successful ClickHouse backup in {{$labels.namespace}} for 36h",
+        "description": "argus-backup CronJob has not succeeded in 36h: restore point is getting old. Check the job logs and argus_ops.backup_log (docs/runbooks/clickhouse-backup-restore.md)."
+      },
+      "notificationSettings": {
+        "groupBy": [],
+        "usePolicy": false,
+        "renotify": {
+          "enabled": false,
+          "interval": "4h",
+          "alertStates": []
+        }
+      },
+      "version": "v5",
+      "schemaVersion": "v2alpha1",
+      "disabled": false
+    },
+    {
       "alert": "PVCUsageHigh",
       "ruleType": "promql_rule",
       "alertType": "METRIC_BASED_ALERT",

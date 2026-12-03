@@ -12,7 +12,9 @@ output.
 | Key Vault (RBAC, purge protection, private endpoint) + all chart secrets | ✅ | ✅ | ✅ |
 | UAMI `kvsync` + federated credential → `argus-secrets-sync` SA | ✅ | ✅ | ✅ |
 | PostgreSQL flexible (Keycloak), private endpoint | B1ms | B2s | D2ds_v5, zone-redundant HA |
-| Storage account (ZRS, keyless) + `argus-cold` + UAMI `clickhouse` | – | – | ✅ |
+| UAMI `clickhouse` + federated credential → `clickhouse` SA | ✅ | ✅ | ✅ |
+| Cold-tier storage account (ZRS, keyless) + `argus-cold` | – | – | ✅ |
+| Backup storage account (keyless, private, versioned, version-level immutable **unlocked**) + `argus-backup` + lifecycle delete | ZRS, 7d | ZRS, 14d | GZRS, 35d |
 | Tainted node pool `argusdata` (ClickHouse + Keeper) | – | – | opt-in |
 | Event Hub (private) + diagnostic settings on `diagnostic_resource_ids` | ✅ | ✅ | ✅ |
 | UAMI `collector` (Event Hubs Data Receiver, Monitoring Reader) | ✅ | ✅ | ✅ |
@@ -53,6 +55,11 @@ and run `./deploy.sh --env prod`.
 - Rotating a secret: `terraform apply -replace='module.argus.random_password.generated["<name>"]'`,
   then restart the consuming pods (CSI sync).
 - Keycloak uses the PostgreSQL admin login (`keycloak`); TLS `verify-full`.
+- Backups: blob versions are WORM for `backup.retention_days`, deleted by
+  lifecycle at +7d. Lock immutability by hand after the first restore drill
+  (irreversible): `docs/runbooks/clickhouse-backup-restore.md`.
+- Defender for Containers is subscription-wide and not managed here. Check:
+  `az security pricing show -n Containers --query pricingTier` (want `Standard`).
 
 ## Tests (offline)
 

@@ -39,6 +39,7 @@ module "argus" {
   private_dns_zone_ids       = var.private_dns_zone_ids
   cold_storage_enabled       = false
   postgres                   = { sku_name = "B_Standard_B1ms" }
+  backup                     = { retention_days = 7 }
   data_nodepool              = { enabled = false }
   diagnostic_resource_ids    = var.diagnostic_resource_ids
   monitor_scopes             = var.monitor_scopes

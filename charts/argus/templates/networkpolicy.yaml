@@ -53,7 +53,9 @@ spec:
   policyTypes: [Ingress]
   ingress:
     - from:
-        {{- range list "signoz" "signoz-otel-collector" "signoz-schema-migrator" "argus-retention" "altinity-clickhouse-operator" }}
+        {{- $chClients := list "signoz" "signoz-otel-collector" "signoz-schema-migrator" "argus-retention" "altinity-clickhouse-operator" }}
+        {{- if .Values.backup.enabled }}{{ $chClients = append $chClients "argus-backup" }}{{ end }}
+        {{- range $chClients }}
         - podSelector:
             matchLabels:
               app.kubernetes.io/name: {{ . }}

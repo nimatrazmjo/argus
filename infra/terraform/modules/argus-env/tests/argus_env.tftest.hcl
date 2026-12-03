@@ -58,9 +58,9 @@ variables {
   aks_name                   = "aks-test"
   private_endpoint_subnet_id = "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Network/virtualNetworks/v/subnets/pe"
   private_dns_zone_ids = {
-    vault    = "/subscriptions/s/resourceGroups/dns/providers/Microsoft.Network/privateDnsZones/privatelink.vaultcore.azure.net"
-    blob     = "/subscriptions/s/resourceGroups/dns/providers/Microsoft.Network/privateDnsZones/privatelink.blob.core.windows.net"
-    postgres = "/subscriptions/s/resourceGroups/dns/providers/Microsoft.Network/privateDnsZones/privatelink.postgres.database.azure.com"
+    vault      = "/subscriptions/s/resourceGroups/dns/providers/Microsoft.Network/privateDnsZones/privatelink.vaultcore.azure.net"
+    blob       = "/subscriptions/s/resourceGroups/dns/providers/Microsoft.Network/privateDnsZones/privatelink.blob.core.windows.net"
+    postgres   = "/subscriptions/s/resourceGroups/dns/providers/Microsoft.Network/privateDnsZones/privatelink.postgres.database.azure.com"
     servicebus = "/subscriptions/s/resourceGroups/dns/providers/Microsoft.Network/privateDnsZones/privatelink.servicebus.windows.net"
   }
   teams_webhook_url = "https://example.webhook/teams"
@@ -73,12 +73,12 @@ run "dev_hot_only" {
     env = "dev"
   }
   assert {
-    condition     = length(azurerm_storage_account.cold) == 0 && length(azurerm_user_assigned_identity.clickhouse) == 0
+    condition     = length(azurerm_storage_account.cold) == 0
     error_message = "dev must not create the Blob cold tier"
   }
   assert {
-    condition     = toset(keys(azurerm_private_endpoint.this)) == toset(["kv", "pg", "evh"])
-    error_message = "dev private endpoints: kv + pg + evh"
+    condition     = toset(keys(azurerm_private_endpoint.this)) == toset(["kv", "pg", "evh", "backup"])
+    error_message = "dev private endpoints: kv + pg + evh + backup"
   }
   assert {
     condition     = azurerm_federated_identity_credential.kv_sync.subject == "system:serviceaccount:argus-system:argus-secrets-sync"
@@ -127,7 +127,7 @@ run "prod_cold_tier_and_pool" {
     error_message = "cold storage must be ZRS"
   }
   assert {
-    condition     = azurerm_federated_identity_credential.clickhouse[0].subject == "system:serviceaccount:argus-system:clickhouse"
+    condition     = azurerm_federated_identity_credential.clickhouse.subject == "system:serviceaccount:argus-system:clickhouse"
     error_message = "ClickHouse FIC subject must match the chart ServiceAccount"
   }
   assert {
@@ -135,8 +135,8 @@ run "prod_cold_tier_and_pool" {
     error_message = "ClickHouse needs Blob data access"
   }
   assert {
-    condition     = toset(keys(azurerm_private_endpoint.this)) == toset(["kv", "pg", "evh", "blob"])
-    error_message = "prod private endpoints: kv + pg + evh + blob"
+    condition     = toset(keys(azurerm_private_endpoint.this)) == toset(["kv", "pg", "evh", "blob", "backup"])
+    error_message = "prod private endpoints: kv + pg + evh + blob + backup"
   }
   assert {
     condition     = output.deploy_env["ARGUS_COLD_TIER"] == "azure" && output.deploy_env["ARGUS_DATA_TAINT"] == "workload=argus:NoSchedule"
@@ -146,6 +146,63 @@ run "prod_cold_tier_and_pool" {
     condition     = length(azurerm_postgresql_flexible_server.keycloak.high_availability) == 1
     error_message = "prod PostgreSQL must be zone-redundant HA"
   }
+}
+
+run "backups_every_env" {
+  command = apply
+  variables {
+    env    = "dev"
+    backup = { retention_days = 7 }
+  }
+  assert {
+    condition     = length(azurerm_storage_account.backup) == 1 && length(azurerm_storage_account.cold) == 0
+    error_message = "backup account must exist without a cold tier"
+  }
+  assert {
+    condition = (
+      azurerm_storage_account.backup[0].shared_access_key_enabled == false &&
+      azurerm_storage_account.backup[0].public_network_access_enabled == false &&
+      azurerm_storage_account.backup[0].blob_properties[0].versioning_enabled
+    )
+    error_message = "backup account must be private, keyless, versioned"
+  }
+  assert {
+    condition     = azurerm_storage_account.backup[0].immutability_policy[0].period_since_creation_in_days == 7 && azurerm_storage_account.backup[0].immutability_policy[0].state == "Unlocked"
+    error_message = "backup versions immutable for retention_days (unlocked)"
+  }
+  assert {
+    condition     = azurerm_storage_management_policy.backup[0].rule[0].actions[0].base_blob[0].delete_after_days_since_creation_greater_than == 14
+    error_message = "lifecycle deletes at retention + 7"
+  }
+  assert {
+    condition     = azurerm_role_assignment.clickhouse_backup[0].principal_id == azurerm_user_assigned_identity.clickhouse.principal_id
+    error_message = "ClickHouse identity writes backups"
+  }
+  assert {
+    condition     = output.deploy_env["ARGUS_BACKUP_ACCOUNT"] == azurerm_storage_account.backup[0].name && output.deploy_env["ARGUS_CH_CLIENT_ID"] != ""
+    error_message = "deploy_env carries backup account + ClickHouse identity"
+  }
+}
+
+run "backup_off" {
+  command = plan
+  variables {
+    env    = "dev"
+    backup = { enabled = false }
+  }
+  assert {
+    condition     = length(azurerm_storage_account.backup) == 0 && output.deploy_env["ARGUS_BACKUP"] == "off"
+    error_message = "backup.enabled=false creates no account"
+  }
+}
+
+run "rejects_immutability_past_lifecycle" {
+  command = plan
+  variables {
+    env    = "dev"
+    backup = { retention_days = 7, immutability_days = 30 }
+  }
+  expect_failures = [azurerm_storage_account.backup]
 }
 
 run "rejects_cluster_without_workload_identity" {

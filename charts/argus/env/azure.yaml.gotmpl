@@ -19,6 +19,9 @@ Required:
   ARGUS_EVENTHUB_NAMESPACE    <name>.servicebus.windows.net (diagnostic logs)
   ARGUS_MONITOR_SUBSCRIPTION_ID  subscription for Azure Monitor platform metrics
   ARGUS_SMTP_HOST / ARGUS_SMTP_FROM   SMTP relay host, sender address
+  ARGUS_CH_CLIENT_ID       ClickHouse UAMI client id: "Storage Blob Data Contributor" on the
+                           backup (+ cold) account, federated with system:serviceaccount:<ns>:clickhouse
+  ARGUS_BACKUP_ACCOUNT     backup storage account (Terraform backup.tf); unless ARGUS_BACKUP=off
 Optional:
   ARGUS_INGRESS_TLS_SECRET TLS Secret for the ingress host (default: controller cert)
   ARGUS_KC_DB_NAME / ARGUS_KC_DB_USER   default keycloak / keycloak
@@ -35,9 +38,9 @@ Optional:
   ARGUS_COLD_TIER          azure|none; default prod=azure, dev/staging=none
   ARGUS_BLOB_ACCOUNT       storage account (required when cold tier = azure)
   ARGUS_BLOB_CONTAINER     default argus-cold
-  ARGUS_CH_CLIENT_ID       ClickHouse UAMI client id (required when azure): "Storage Blob
-                           Data Contributor" on the account, federated with
-                           system:serviceaccount:<ns>:clickhouse
+  ARGUS_BACKUP             off = no ClickHouse backups (default on)
+  ARGUS_BACKUP_CONTAINER   default argus-backup
+  ARGUS_BACKUP_SCHEDULE    cron, default "41 2 * * *" (UTC)
   ARGUS_CH_DISK_SIZE       hot PVC per replica; default dev 64Gi, staging 128Gi, prod 512Gi
   ARGUS_DISK_SKU           default Premium_ZRS (Premium_LRS if node pool not zonal)
   ARGUS_INGRESS_CLASS      default: traefik-dev (dev), traefik-prod (prod); required for staging
@@ -51,6 +54,7 @@ environment: {{ $env }}
 cluster:
   name: {{ requiredEnv "ARGUS_CLUSTER_NAME" | quote }}
 clickhouse:
+  azureClientId: {{ requiredEnv "ARGUS_CH_CLIENT_ID" | quote }}
   allowedNetworks:
   {{- range (env "ARGUS_CH_ALLOWED_CIDRS" | default "::/0" | splitList ",") }}
     - {{ trim . | quote }}
@@ -214,7 +218,6 @@ storage:
     azure:
       storageAccount: {{ requiredEnv "ARGUS_BLOB_ACCOUNT" | quote }}
       container: {{ env "ARGUS_BLOB_CONTAINER" | default "argus-cold" | quote }}
-      clientId: {{ requiredEnv "ARGUS_CH_CLIENT_ID" | quote }}
     {{- end }}
   storageClass:
     create: true
@@ -248,3 +251,13 @@ alerting:
       requireTls: true
 infra:
   nodeExporterPort: {{ env "ARGUS_NODE_EXPORTER_PORT" | default "9100" }}
+backup:
+  {{- if eq (env "ARGUS_BACKUP") "off" }}
+  enabled: false
+  {{- else }}
+  enabled: true
+  schedule: {{ env "ARGUS_BACKUP_SCHEDULE" | default "41 2 * * *" | quote }}
+  azure:
+    storageAccount: {{ requiredEnv "ARGUS_BACKUP_ACCOUNT" | quote }}
+    container: {{ env "ARGUS_BACKUP_CONTAINER" | default "argus-backup" | quote }}
+  {{- end }}

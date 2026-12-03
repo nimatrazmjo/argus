@@ -162,8 +162,8 @@ Audit/security logs (k8s audit, Entra/Okta sign-ins, KV access, **Argus access l
 
 - NetworkPolicy ✅ (ingress only): namespace default-deny (operators too); namespace pods talk except data tier; ClickHouse only from SigNoz, SigNoz collector, migrator, retention, operator (+ gateway if raw export) and peers; Keeper only from ClickHouse/operator/peers; OTLP 4317/4318 from every namespace; external OTLP from `ARGUS_OTLP_ALLOWED_CIDRS` (default RFC1918); oauth2-proxy/Keycloak from `ARGUS_INGRESS_NAMESPACE` (default any); OTel operator webhook 9443 open (API server). Egress open (DNS, Azure, Okta, SMTP, Teams). Not live-tested on AKS's policy engine yet.
 - TLS on in-cluster OTLP and ClickHouse native port.
-- ClickHouse `BACKUP … TO AzureBlobStorage` CronJob → backup container; restore drill runbook.
-- Defender for Containers (if not on).
+- Backups ✅ (all envs): Terraform `backup.tf` = separate keyless private account per env, versioned, version-level immutability (unlocked) = retention (dev 7 / staging 14 / prod 35 GZRS), lifecycle delete +7d; ClickHouse UAMI now in every env. Chart `backup.yaml`: daily `argus-backup` CronJob on replica 0 → plain-layout disk `azure_backup` (workload identity), full when none in 6d else incremental on that full, `argus_ops.backup_log`; alert `ArgusBackupStale` (36h). Runbook `docs/runbooks/clickhouse-backup-restore.md`. Test `scripts/test-backup-restore.sh` (chart script + Azurite: full/incr, fresh-server restore, failure logged) 9/9; workload-identity auth to Blob not testable offline.
+- Defender for Containers: subscription-wide, not in Terraform; check command in `infra/terraform/README.md`.
 - CI: `helm lint`, `helm template` per env, redaction suites, `terraform validate/plan`.
 
 ## Phase 8 — Rollout per env (DEV → STAGING → PROD)

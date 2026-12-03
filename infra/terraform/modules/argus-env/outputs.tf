@@ -14,11 +14,16 @@ output "deploy_env" {
       ARGUS_COLLECTOR_CLIENT_ID     = azurerm_user_assigned_identity.collector.client_id
       ARGUS_EVENTHUB_NAMESPACE      = "${azurerm_eventhub_namespace.diag.name}.servicebus.windows.net"
       ARGUS_MONITOR_SUBSCRIPTION_ID = data.azurerm_client_config.current.subscription_id
+      ARGUS_CH_CLIENT_ID            = azurerm_user_assigned_identity.clickhouse.client_id
     },
+    var.backup.enabled ? {
+      ARGUS_BACKUP_ACCOUNT        = azurerm_storage_account.backup[0].name
+      ARGUS_BACKUP_CONTAINER      = azurerm_storage_container.backup[0].name
+      ARGUS_BACKUP_RETENTION_DAYS = tostring(var.backup.retention_days)
+    } : { ARGUS_BACKUP = "off" },
     var.cold_storage_enabled ? {
       ARGUS_BLOB_ACCOUNT   = azurerm_storage_account.cold[0].name
       ARGUS_BLOB_CONTAINER = azurerm_storage_container.cold[0].name
-      ARGUS_CH_CLIENT_ID   = azurerm_user_assigned_identity.clickhouse[0].client_id
     } : {},
     var.otlp_dns == null ? {} : {
       ARGUS_OTLP_LB_IP = var.otlp_dns.ip

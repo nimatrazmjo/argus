@@ -15,6 +15,10 @@ clickhouse:
   # Local default is open; per-env values must set the cluster pod CIDR(s).
   allowedNetworks:
     - "::/0"
+  # Workload identity for ClickHouse (Blob cold tier + backups): UAMI client id
+  # with "Storage Blob Data Contributor" on those accounts, federated with
+  # system:serviceaccount:<ns>:clickhouse.
+  azureClientId: ""
   # Read-only user (argus_readonly) for humans / tools; password in
   # argus-clickhouse-secret key CLICKHOUSE_READONLY_PASSWORD.
   readonlyUser:
@@ -106,8 +110,6 @@ storage:
     azure:
       storageAccount: ""   # account name; private endpoint resolves via privatelink DNS
       container: argus-cold
-      clientId: ""         # UAMI client id: "Storage Blob Data Contributor" on the account,
-                           # federated with system:serviceaccount:<ns>:clickhouse
   s3Image: chrislusf/seaweedfs:4.50
   pyroscopeImage: grafana/pyroscope:1.7.1
   # StorageClass for ClickHouse / Keeper / Pyroscope PVCs. name "" = cluster default
@@ -119,6 +121,20 @@ storage:
   clickhouseDisk: 2Gi      # per replica, hot tier
   keeperDisk: 1Gi
   pyroscopeDisk: 1Gi
+
+# ClickHouse backups -> Azure Blob (separate account, version-level immutable;
+# Terraform backup.tf). Daily argus-backup CronJob: full when no full in the
+# last 6 days, else incremental against that full (restore = full + 1 incr).
+# Written by replica 0 to disk azure_backup (plain layout: readable by any
+# server). Log: argus_ops.backup_log. Expiry: Blob lifecycle, not ClickHouse.
+backup:
+  enabled: false
+  schedule: "41 2 * * *"
+  azure:
+    storageAccount: ""
+    container: argus-backup
+  logDays: 60              # argus_ops.backup_log TTL
+  timeoutSeconds: 21600    # per run
 
 # Placement of ClickHouse / Keeper (data) and the OTel gateway on shared nodes.
 scheduling:

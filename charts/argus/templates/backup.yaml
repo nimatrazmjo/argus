@@ -1,0 +1,136 @@
+{{- if .Values.backup.enabled }}
+{{- $b := .Values.backup }}
+# ClickHouse backup -> Blob (disk azure_backup, see clickhouse.yaml backup.xml).
+# Runbook: docs/runbooks/clickhouse-backup-restore.md
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: argus-backup
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "argus.labels" . | nindent 4 }}
+data:
+  backup.sh: |
+    #!/bin/bash
+    # Daily. Full when no successful full in the last 6 days, else incremental
+    # against that full. Runs async on one server and polls system.backups there.
+    # Env: CH_HOST, CLICKHOUSE_PASSWORD, DISK, CH_CLUSTER ("" = single server),
+    #      LOG_DAYS, TIMEOUT_SECONDS
+    set -uo pipefail
+    CH=(clickhouse-client --host "$CH_HOST" --port 9000 --user default --password "$CLICKHOUSE_PASSWORD" --format TSVRaw)
+    q() { "${CH[@]}" --query "$1"; }
+    oc=""; eng="MergeTree"
+    if [ -n "${CH_CLUSTER:-}" ]; then oc="ON CLUSTER $CH_CLUSTER"; eng="ReplicatedMergeTree"; fi
+    for _ in $(seq 1 30); do q "SELECT 1" >/dev/null 2>&1 && break; echo "waiting for ClickHouse"; sleep 10; done
+    q "CREATE DATABASE IF NOT EXISTS argus_ops $oc" >/dev/null || exit 1
+    q "CREATE TABLE IF NOT EXISTS argus_ops.backup_log $oc (
+         ts DateTime DEFAULT now(), name String, kind LowCardinality(String), base String,
+         status LowCardinality(String), error String, bytes UInt64, files UInt64)
+       ENGINE = $eng ORDER BY ts TTL ts + INTERVAL ${LOG_DAYS} DAY" >/dev/null || exit 1
+
+    dbs=$(q "SELECT arrayStringConcat(groupArray(concat('DATABASE ', char(96), name, char(96))), ', ')
+             FROM system.databases
+             WHERE name NOT IN ('system', 'information_schema', 'INFORMATION_SCHEMA', 'argus_ops')")
+    [ -n "$dbs" ] || { echo "no databases to back up"; exit 1; }
+
+    base=$(q "SELECT name FROM argus_ops.backup_log
+              WHERE kind = 'full' AND status = 'BACKUP_CREATED' AND ts > now() - INTERVAL 6 DAY
+              ORDER BY ts DESC LIMIT 1")
+    stamp=$(date -u +%Y%m%dT%H%M%SZ)
+    if [ -z "$base" ]; then
+      kind=full; name="full/$stamp"; settings=""
+    else
+      kind=incr; name="incr/$stamp"; settings="SETTINGS base_backup = Disk('$DISK', '$base')"
+    fi
+    echo "backup $kind $name${base:+ (base $base)}: $dbs"
+    id=$(q "BACKUP $dbs TO Disk('$DISK', '$name') $settings ASYNC" | cut -f1)
+    [ -n "$id" ] || { echo "BACKUP not accepted"; exit 1; }
+
+    status=""; deadline=$(( $(date +%s) + TIMEOUT_SECONDS ))
+    while [ "$(date +%s)" -lt "$deadline" ]; do
+      status=$(q "SELECT status FROM system.backups WHERE id = '$id'")
+      case "$status" in CREATING_BACKUP|"") sleep 15 ;; *) break ;; esac
+    done
+    read -r bytes files err < <(q "SELECT total_size, num_files, replaceAll(error, '\n', ' ') FROM system.backups WHERE id = '$id'")
+    [ "$status" = CREATING_BACKUP ] && { status=TIMEOUT; err="still running after ${TIMEOUT_SECONDS}s"; }
+    "${CH[@]}" --param_n="$name" --param_k="$kind" --param_b="$base" --param_s="$status" --param_e="${err:-}" \
+      --param_by="${bytes:-0}" --param_f="${files:-0}" --query \
+      "INSERT INTO argus_ops.backup_log (name, kind, base, status, error, bytes, files)
+       VALUES ({n:String}, {k:String}, {b:String}, {s:String}, {e:String}, {by:UInt64}, {f:UInt64})" || true
+    echo "backup $name: $status bytes=${bytes:-0} files=${files:-0} ${err:-}"
+    [ "$status" = BACKUP_CREATED ]
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: argus-backup
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: argus-backup
+    app.kubernetes.io/part-of: argus
+spec:
+  schedule: {{ $b.schedule | quote }}
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: {{ add $b.timeoutSeconds 900 }}
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: argus-backup
+            app.kubernetes.io/part-of: argus
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 101
+            runAsGroup: 101
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: backup
+              image: {{ include "argus.image" (list . .Values.clickhouse.serverImage) }}
+              imagePullPolicy: IfNotPresent
+              command: ["/bin/bash", "/etc/argus-backup/backup.sh"]
+              env:
+                # Replica 0 runs the backup; ReplicatedMergeTree data is the same on every replica.
+                - name: CH_HOST
+                  value: chi-argus-clickhouse-argus-cluster-0-0.{{ .Release.Namespace }}.svc.cluster.local
+                - name: CH_CLUSTER
+                  value: cluster
+                - name: DISK
+                  value: azure_backup
+                - name: LOG_DAYS
+                  value: {{ $b.logDays | quote }}
+                - name: TIMEOUT_SECONDS
+                  value: {{ $b.timeoutSeconds | quote }}
+                - name: CLICKHOUSE_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: argus-clickhouse-secret
+                      key: CLICKHOUSE_PASSWORD
+              resources:
+                requests: {cpu: 10m, memory: 32Mi}
+                limits: {cpu: 200m, memory: 256Mi}
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+              volumeMounts:
+                - name: cfg
+                  mountPath: /etc/argus-backup
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: cfg
+              configMap:
+                name: argus-backup
+            - name: tmp
+              emptyDir: {}
+{{- end }}
