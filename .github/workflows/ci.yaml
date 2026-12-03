@@ -1,0 +1,82 @@
+# Offline checks only: no Azure credentials, no cluster. Terraform plan/apply
+# stays manual (infra/terraform/README.md).
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  HELM_VERSION: v3.22.1
+  HELMFILE_VERSION: 1.8.2
+  TERRAFORM_VERSION: 1.15.8
+
+jobs:
+  chart:
+    name: chart lint + render
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+        with:
+          version: ${{ env.HELM_VERSION }}
+      - name: helmfile
+        run: |
+          curl -fsSL "https://github.com/helmfile/helmfile/releases/download/v${HELMFILE_VERSION}/helmfile_${HELMFILE_VERSION}_linux_amd64.tar.gz" \
+            | sudo tar -xz -C /usr/local/bin helmfile
+          helmfile --version
+      - name: helm lint
+        run: |
+          helm lint charts/argus -f charts/argus/env/default.yaml
+          helm lint charts/argus -f charts/argus/env/default.yaml \
+            --set tls.internal.enabled=true --set networkPolicy.enabled=true \
+            --set otel.rawClickhouseExport.enabled=false
+      - name: render per env (default/dev/staging/prod)
+        run: scripts/test-chart-render.sh
+
+  chart-docker:
+    name: ${{ matrix.suite }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        suite:
+          - test-redaction-render.sh
+          - test-retention-render.sh
+          - test-ha-render.sh
+          - test-backup-restore.sh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+        with:
+          version: ${{ env.HELM_VERSION }}
+      - run: scripts/${{ matrix.suite }}
+
+  terraform:
+    name: terraform fmt + validate + test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+      - run: terraform fmt -check -recursive infra/terraform
+      - name: validate envs
+        run: |
+          for e in dev staging prod; do
+            terraform -chdir=infra/terraform/envs/$e init -backend=false -input=false -no-color >/dev/null
+            terraform -chdir=infra/terraform/envs/$e validate -no-color
+          done
+      - name: module tests (mock providers)
+        run: |
+          terraform -chdir=infra/terraform/modules/argus-env init -input=false -no-color >/dev/null
+          terraform -chdir=infra/terraform/modules/argus-env test -no-color
