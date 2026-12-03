@@ -145,3 +145,19 @@ variable "tls_max_clickhouse_replicas" {
   type        = number
   default     = 5
 }
+
+variable "otlp_allowed_cidrs" {
+  description = "Source CIDRs allowed to send OTLP to the internal LB (Container Apps / App Service / Functions subnets). Empty = chart default (RFC1918)."
+  type        = list(string)
+  default     = []
+  validation {
+    condition     = alltrue([for c in var.otlp_allowed_cidrs : can(cidrhost(c, 0))])
+    error_message = "otlp_allowed_cidrs must be CIDRs."
+  }
+}
+
+variable "ingress_namespaces" {
+  description = "Namespace(s) of the ingress controller in front of oauth2-proxy/Keycloak (NetworkPolicy). Empty = any namespace."
+  type        = list(string)
+  default     = ["traefik"]
+}

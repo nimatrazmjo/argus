@@ -205,6 +205,27 @@ run "backup_off" {
   }
 }
 
+run "network_policy_inputs" {
+  command = plan
+  variables {
+    env                = "dev"
+    otlp_allowed_cidrs = ["192.0.2.0/24", "198.51.100.0/24"]
+  }
+  assert {
+    condition     = output.deploy_env["ARGUS_OTLP_ALLOWED_CIDRS"] == "192.0.2.0/24,198.51.100.0/24" && output.deploy_env["ARGUS_INGRESS_NAMESPACE"] == "traefik"
+    error_message = "deploy_env must carry OTLP CIDRs + ingress ns"
+  }
+}
+
+run "rejects_bad_cidr" {
+  command = plan
+  variables {
+    env                = "dev"
+    otlp_allowed_cidrs = ["10.0.0.0"]
+  }
+  expect_failures = [var.otlp_allowed_cidrs]
+}
+
 run "rejects_immutability_past_lifecycle" {
   command = plan
   variables {

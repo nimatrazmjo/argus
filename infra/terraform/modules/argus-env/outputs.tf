@@ -29,6 +29,8 @@ output "deploy_env" {
       ARGUS_OTLP_LB_IP = var.otlp_dns.ip
       ARGUS_OTLP_HOST  = trimsuffix(azurerm_private_dns_a_record.otlp[0].fqdn, ".")
     },
+    length(var.otlp_allowed_cidrs) == 0 ? {} : { ARGUS_OTLP_ALLOWED_CIDRS = join(",", var.otlp_allowed_cidrs) },
+    length(var.ingress_namespaces) == 0 ? {} : { ARGUS_INGRESS_NAMESPACE = join(",", var.ingress_namespaces) },
     var.data_nodepool.enabled ? {
       ARGUS_DATA_NODEPOOL = var.data_nodepool.name
       ARGUS_DATA_TAINT    = "workload=argus:NoSchedule"

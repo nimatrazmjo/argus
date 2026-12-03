@@ -45,6 +45,8 @@ module "argus" {
   diagnostic_resource_ids    = var.diagnostic_resource_ids
   monitor_scopes             = var.monitor_scopes
   otlp_dns                   = var.otlp_dns
+  otlp_allowed_cidrs         = var.otlp_allowed_cidrs
+  ingress_namespaces         = var.ingress_namespaces
   teams_webhook_url          = var.teams_webhook_url
   smtp_password              = var.smtp_password
 }

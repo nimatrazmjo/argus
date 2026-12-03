@@ -50,6 +50,11 @@ and run `./deploy.sh --env prod`.
 
 ## Notes
 
+- `otlp_allowed_cidrs` (tfvars, not committed — repo is public): the Container
+  Apps infra subnet and App Service/Functions VNet-integration subnets of the
+  env (`Microsoft.App/environments` / `Microsoft.Web/serverFarms` delegations).
+  Empty = any RFC1918 source. `ingress_namespaces` defaults to `traefik`.
+
 - Secrets are written via ARM (`azapi`), so apply needs no network path to the
   private Key Vault. **Secret values are in Terraform state**: the state account
   must be private, Entra-auth only, and readable by the Argus operators only.

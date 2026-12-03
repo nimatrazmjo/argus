@@ -25,3 +25,9 @@ diagnostic_resource_ids = {
 # monitor_scopes = ["/subscriptions/<sub>/resourceGroups/<app-rg>"]
 # OTLP endpoint for apps outside AKS (IP must be free in the AKS node subnet)
 # otlp_dns = { zone_name = "<private-zone>", zone_resource_group = "<dns-rg>", ip = "10.x.x.x" }
+# Non-AKS app subnets allowed to send OTLP (default: all RFC1918). List the
+# Container Apps infra subnet + App Service/Functions VNet-integration subnets
+# (az network vnet list --query "[].subnets[].{n:name,p:addressPrefix,d:delegations[0].serviceName}")
+# otlp_allowed_cidrs = ["10.x.x.0/24"]
+# Ingress controller namespace(s) (default ["traefik"])
+# ingress_namespaces = ["traefik"]

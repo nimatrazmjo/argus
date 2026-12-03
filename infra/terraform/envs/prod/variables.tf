@@ -46,3 +46,13 @@ variable "otlp_dns" {
   })
   default = null
 }
+variable "otlp_allowed_cidrs" {
+  description = "Subnets of non-AKS apps (Container Apps / App Service / Functions) allowed to send OTLP."
+  type        = list(string)
+  default     = []
+}
+variable "ingress_namespaces" {
+  description = "Ingress controller namespace(s)."
+  type        = list(string)
+  default     = ["traefik"]
+}
