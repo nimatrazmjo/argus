@@ -77,6 +77,12 @@ spec:
       env:
         - name: CH_HOST
           value: clickhouse-argus-clickhouse.{{ .Release.Namespace }}.svc.cluster.local
+        {{- if .Values.tls.internal.enabled }}
+        - name: CH_PORT
+          value: "9440"
+        - name: CH_CONFIG
+          value: /etc/argus-retention/client.xml
+        {{- end }}
         - name: CLICKHOUSE_PASSWORD
           valueFrom:
             secretKeyRef:
@@ -95,12 +101,14 @@ spec:
           mountPath: /etc/argus-retention
         - name: tmp
           mountPath: /tmp
+        {{- include "argus.caMount" . | nindent 8 }}
   volumes:
     - name: cfg
       configMap:
         name: argus-retention
     - name: tmp
       emptyDir: {}
+    {{- include "argus.caVolume" . | nindent 4 }}
 {{- end }}
 
 {{/*
@@ -174,4 +182,53 @@ topologySpreadConstraints:
 {{- else }}
 - namespaceSelector: {}
 {{- end }}
+{{- end }}
+
+{{- /* ClickHouse native DSN for Go clients: (list $ "<password expr>" "<db or empty>").
+TLS (tls.internal.enabled): 9440 + secure=true; CA via SSL_CERT_DIR (argus.caEnv). */}}
+{{- define "argus.chDsn" -}}
+{{- $ctx := index . 0 -}}
+{{- $tls := $ctx.Values.tls.internal.enabled -}}
+tcp://default:{{ index . 1 }}@clickhouse-argus-clickhouse.{{ $ctx.Release.Namespace }}.svc.cluster.local:{{ ternary 9440 9000 $tls }}{{ with index . 2 }}/{{ . }}{{ end }}{{ if $tls }}?secure=true{{ end }}
+{{- end }}
+
+{{- /* Go clients trust the internal CA on top of system roots. */}}
+{{- define "argus.caEnv" -}}
+{{- if .Values.tls.internal.enabled -}}
+- name: SSL_CERT_DIR
+  value: /etc/ssl/certs:/etc/argus-ca
+{{- end }}
+{{- end }}
+{{- define "argus.caMount" -}}
+{{- if .Values.tls.internal.enabled -}}
+- name: argus-ca
+  mountPath: /etc/argus-ca
+  readOnly: true
+{{- end }}
+{{- end }}
+{{- define "argus.caVolume" -}}
+{{- if .Values.tls.internal.enabled -}}
+- name: argus-ca
+  secret:
+    secretName: argus-tls
+    items: [{key: ca.crt, path: ca.crt}]
+{{- end }}
+{{- end }}
+
+{{- /* clickhouse-client config: TLS to 9440, CA + hostname verified. */}}
+{{- define "argus.chClientConfig" -}}
+<config>
+  <secure>true</secure>
+  <port>9440</port>
+  <openSSL>
+    <client>
+      <caConfig>/etc/argus-ca/ca.crt</caConfig>
+      <loadDefaultCAFile>false</loadDefaultCAFile>
+      <verificationMode>strict</verificationMode>
+      <extendedVerification>true</extendedVerification>
+      <disableProtocols>sslv2,sslv3,tlsv1,tlsv1_1</disableProtocols>
+      <invalidCertificateHandler><name>RejectCertificateHandler</name></invalidCertificateHandler>
+    </client>
+  </openSSL>
+</config>
 {{- end }}

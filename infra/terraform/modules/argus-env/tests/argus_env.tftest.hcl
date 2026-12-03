@@ -93,8 +93,17 @@ run "dev_hot_only" {
       "clickhouse-password", "clickhouse-readonly-password", "jwt-secret", "paging-webhook-token",
       "keycloak-admin-password", "keycloak-client-secret", "keycloak-db-password",
       "oauth2-cookie-secret", "signoz-root-password", "teams-webhook-url", "smtp-password", "otlp-ingest-token",
+      "argus-tls-ca-crt", "argus-tls-crt", "argus-tls-key",
     ])
     error_message = "Key Vault secrets must match charts/argus/values.yaml secrets.keyvault.objects"
+  }
+  assert {
+    condition = (
+      contains(tls_cert_request.internal.dns_names, "*.argus-system.svc.cluster.local") &&
+      contains(tls_cert_request.internal.dns_names, "chi-argus-clickhouse-argus-cluster-0-0") &&
+      tls_self_signed_cert.ca.is_ca_certificate && !contains(tls_locally_signed_cert.internal.allowed_uses, "cert_signing")
+    )
+    error_message = "internal cert: namespace wildcard + replica short names, signed by a private CA"
   }
   assert {
     condition     = random_password.generated["oauth2-cookie-secret"].length == 32 && !random_password.generated["oauth2-cookie-secret"].special

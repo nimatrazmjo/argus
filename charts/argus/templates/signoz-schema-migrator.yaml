@@ -4,7 +4,7 @@
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: signoz-schema-migrator-{{ printf "%s-%v" .Values.signoz.otelCollectorImage .Values.signoz.migratorBackoffLimit | sha256sum | trunc 8 }}
+  name: signoz-schema-migrator-{{ printf "%s-%v-%v" .Values.signoz.otelCollectorImage .Values.signoz.migratorBackoffLimit .Values.tls.internal.enabled | sha256sum | trunc 8 }}
   namespace: {{ .Release.Namespace }}
   labels:
     app.kubernetes.io/name: signoz-schema-migrator
@@ -28,10 +28,15 @@ spec:
                 secretKeyRef:
                   name: argus-clickhouse-secret
                   key: CLICKHOUSE_PASSWORD
+            {{- include "argus.caEnv" . | nindent 12 }}
+          {{- if .Values.tls.internal.enabled }}
+          volumeMounts:
+            {{- include "argus.caMount" . | nindent 12 }}
+          {{- end }}
           args:
             - "migrate"
             - "ready"
-            - "--clickhouse-dsn=tcp://default:$(CLICKHOUSE_PASSWORD)@clickhouse-argus-clickhouse.{{ .Release.Namespace }}.svc.cluster.local:9000"
+            - {{ printf "--clickhouse-dsn=%s" (include "argus.chDsn" (list $ "$(CLICKHOUSE_PASSWORD)" "")) | quote }}
             - "--clickhouse-cluster=cluster"
             - "--clickhouse-replication=true"
         - name: bootstrap
@@ -43,10 +48,15 @@ spec:
                 secretKeyRef:
                   name: argus-clickhouse-secret
                   key: CLICKHOUSE_PASSWORD
+            {{- include "argus.caEnv" . | nindent 12 }}
+          {{- if .Values.tls.internal.enabled }}
+          volumeMounts:
+            {{- include "argus.caMount" . | nindent 12 }}
+          {{- end }}
           args:
             - "migrate"
             - "bootstrap"
-            - "--clickhouse-dsn=tcp://default:$(CLICKHOUSE_PASSWORD)@clickhouse-argus-clickhouse.{{ .Release.Namespace }}.svc.cluster.local:9000"
+            - {{ printf "--clickhouse-dsn=%s" (include "argus.chDsn" (list $ "$(CLICKHOUSE_PASSWORD)" "")) | quote }}
             - "--clickhouse-cluster=cluster"
             - "--clickhouse-replication=true"
         - name: sync
@@ -58,11 +68,16 @@ spec:
                 secretKeyRef:
                   name: argus-clickhouse-secret
                   key: CLICKHOUSE_PASSWORD
+            {{- include "argus.caEnv" . | nindent 12 }}
+          {{- if .Values.tls.internal.enabled }}
+          volumeMounts:
+            {{- include "argus.caMount" . | nindent 12 }}
+          {{- end }}
           args:
             - "migrate"
             - "sync"
             - "up"
-            - "--clickhouse-dsn=tcp://default:$(CLICKHOUSE_PASSWORD)@clickhouse-argus-clickhouse.{{ .Release.Namespace }}.svc.cluster.local:9000"
+            - {{ printf "--clickhouse-dsn=%s" (include "argus.chDsn" (list $ "$(CLICKHOUSE_PASSWORD)" "")) | quote }}
             - "--clickhouse-cluster=cluster"
             - "--clickhouse-replication=true"
             - "--timeout=5m"
@@ -76,11 +91,20 @@ spec:
                 secretKeyRef:
                   name: argus-clickhouse-secret
                   key: CLICKHOUSE_PASSWORD
+            {{- include "argus.caEnv" . | nindent 12 }}
+          {{- if .Values.tls.internal.enabled }}
+          volumeMounts:
+            {{- include "argus.caMount" . | nindent 12 }}
+          {{- end }}
           args:
             - "migrate"
             - "async"
             - "up"
-            - "--clickhouse-dsn=tcp://default:$(CLICKHOUSE_PASSWORD)@clickhouse-argus-clickhouse.{{ .Release.Namespace }}.svc.cluster.local:9000"
+            - {{ printf "--clickhouse-dsn=%s" (include "argus.chDsn" (list $ "$(CLICKHOUSE_PASSWORD)" "")) | quote }}
             - "--clickhouse-cluster=cluster"
             - "--clickhouse-replication=true"
             - "--timeout=5m"
+      {{- if .Values.tls.internal.enabled }}
+      volumes:
+        {{- include "argus.caVolume" . | nindent 8 }}
+      {{- end }}

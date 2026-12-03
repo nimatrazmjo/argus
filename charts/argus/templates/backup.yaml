@@ -10,6 +10,10 @@ metadata:
   labels:
     {{- include "argus.labels" . | nindent 4 }}
 data:
+  {{- if .Values.tls.internal.enabled }}
+  client.xml: |
+    {{- include "argus.chClientConfig" . | nindent 4 }}
+  {{- end }}
   backup.sh: |
     #!/bin/bash
     # Daily. Full when no successful full in the last 6 days, else incremental
@@ -17,7 +21,8 @@ data:
     # Env: CH_HOST, CLICKHOUSE_PASSWORD, DISK, CH_CLUSTER ("" = single server),
     #      LOG_DAYS, TIMEOUT_SECONDS
     set -uo pipefail
-    CH=(clickhouse-client --host "$CH_HOST" --port 9000 --user default --password "$CLICKHOUSE_PASSWORD" --format TSVRaw)
+    CH=(clickhouse-client --host "$CH_HOST" --port "${CH_PORT:-9000}" --user default --password "$CLICKHOUSE_PASSWORD" --format TSVRaw)
+    [ -n "${CH_CONFIG:-}" ] && CH+=(--config-file "$CH_CONFIG")   # TLS: secure, CA, hostname check
     q() { "${CH[@]}" --query "$1"; }
     oc=""; eng="MergeTree"
     if [ -n "${CH_CLUSTER:-}" ]; then oc="ON CLUSTER $CH_CLUSTER"; eng="ReplicatedMergeTree"; fi
@@ -103,6 +108,12 @@ spec:
                   value: chi-argus-clickhouse-argus-cluster-0-0.{{ .Release.Namespace }}.svc.cluster.local
                 - name: CH_CLUSTER
                   value: cluster
+                {{- if .Values.tls.internal.enabled }}
+                - name: CH_PORT
+                  value: "9440"
+                - name: CH_CONFIG
+                  value: /etc/argus-backup/client.xml
+                {{- end }}
                 - name: DISK
                   value: azure_backup
                 - name: LOG_DAYS
@@ -127,10 +138,12 @@ spec:
                   mountPath: /etc/argus-backup
                 - name: tmp
                   mountPath: /tmp
+                {{- include "argus.caMount" . | nindent 16 }}
           volumes:
             - name: cfg
               configMap:
                 name: argus-backup
             - name: tmp
               emptyDir: {}
+            {{- include "argus.caVolume" . | nindent 12 }}
 {{- end }}

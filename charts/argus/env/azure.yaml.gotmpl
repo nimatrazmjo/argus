@@ -39,6 +39,7 @@ Optional:
   ARGUS_BLOB_ACCOUNT       storage account (required when cold tier = azure)
   ARGUS_BLOB_CONTAINER     default argus-cold
   ARGUS_BACKUP             off = no ClickHouse backups (default on)
+  ARGUS_INTERNAL_TLS       off = plaintext Argus-internal hops (default on; break-glass only)
   ARGUS_BACKUP_CONTAINER   default argus-backup
   ARGUS_BACKUP_SCHEDULE    cron, default "41 2 * * *" (UTC)
   ARGUS_CH_DISK_SIZE       hot PVC per replica; default dev 64Gi, staging 128Gi, prod 512Gi
@@ -144,6 +145,10 @@ signoz:
   rootUser:
     enabled: true
     email: {{ requiredEnv "ARGUS_SIGNOZ_ADMIN_EMAIL" | quote }}
+# Internal TLS: Terraform tls.tf -> Key Vault argus-tls-* -> Secret argus-tls.
+tls:
+  internal:
+    enabled: {{ ne (env "ARGUS_INTERNAL_TLS") "off" }}
 networkPolicy:
   enabled: true
   {{- with env "ARGUS_INGRESS_NAMESPACE" }}

@@ -218,6 +218,24 @@ helm template a charts/argus --set backup.enabled=true --set backup.azure.storag
 python3 -I -c "import json,sys; r=[x for x in json.load(open(sys.argv[1]))['rules'] if x['alert']=='ArgusBackupStale']; assert r and 'argus-backup' in r[0]['condition']['compositeQuery']['queries'][0]['spec']['query']" deploy/alerting/baseline-rules.json \
   && ok "ArgusBackupStale alert" || fail "stale backup alert"
 
+echo "== internal TLS (phase 7)"
+for env in dev staging prod; do
+  out="$WORK/$env.yaml"
+  has "$out" 'secretName: argus-tls$' && has "$out" 'objectName: argus-tls-key' && ok "$env: argus-tls from Key Vault" || fail "$env: tls secret"
+  has "$out" '<tcp_port_secure>9440</tcp_port_secure>' && has "$out" '<extendedVerification>true</extendedVerification>' && ok "$env: ClickHouse 9440, hostname verified" || fail "$env: ch tls"
+  grep -q 'svc.cluster.local:9000' "$out" && fail "$env: plaintext ClickHouse DSN left" || ok "$env: no plaintext ClickHouse DSNs"
+  [ "$(grep -c 'svc.cluster.local:9440.*secure=true' "$out")" -ge 10 ] && ok "$env: Go clients secure=true" || fail "$env: secure DSNs"
+  has "$out" 'value: /etc/ssl/certs:/etc/argus-ca' && ok "$env: Go trusts CA + system roots" || fail "$env: SSL_CERT_DIR"
+  has "$out" 'argus-gateway-collector.argus-system.svc.cluster.local:4327' && ! has "$out" 'argus-gateway-collector.argus-system.svc.cluster.local:4317"' && ok "$env: collectors -> gateway over TLS" || fail "$env: internal otlp"
+  awk '/otlp\/signoz:/,/timeout:/' "$out" | grep -q 'ca_file: /etc/argus-tls/ca.crt' && ok "$env: gateway -> SigNoz over TLS" || fail "$env: signoz tls"
+  awk '/<replica>/,/<\/replica>/' "$out" | grep -q '<secure>1</secure>' && ok "$env: replica alias over TLS" || fail "$env: cluster alias"
+  np "$out" argus-clickhouse | awk '/- from:/{n++} n==1' | grep -qE 'port: (8123|9000)' && fail "$env: clients can reach plaintext ports" || ok "$env: clients only 9440"
+done
+has "$WORK/default.yaml" '9440' && fail "local: TLS on by default" || ok "local: TLS off by default"
+helm template a charts/argus --set tls.internal.enabled=true >/dev/null 2>&1 && fail "TLS + raw export should fail" || ok "TLS refuses raw ClickHouse export"
+helm template a charts/argus --set tls.internal.enabled=true --set otel.rawClickhouseExport.enabled=false 2>/dev/null > "$WORK/local-tls.yaml"
+grep -A8 '^kind: Secret' "$WORK/local-tls.yaml" | grep -q 'name: argus-tls' && ok "local TLS: chart CA Secret" || fail "local tls secret"
+
 echo "== local env"
 out="$WORK/default.yaml"
 [ "$(grep -c '^kind: Secret$' "$out")" -ge 4 ] && ok "local: generated Secrets" || fail "local: Secrets"

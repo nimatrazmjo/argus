@@ -157,6 +157,32 @@ spec:
             </default>
           </profiles>
         </clickhouse>
+      {{- if .Values.tls.internal.enabled }}
+      # Native TLS on 9440 (Secret argus-tls). Client side = replica -> replica
+      # via the `cluster` alias: CA + hostname verified.
+      tls.xml: |
+        <clickhouse>
+          <tcp_port_secure>9440</tcp_port_secure>
+          <openSSL>
+            <server>
+              <certificateFile>/etc/argus-tls/tls.crt</certificateFile>
+              <privateKeyFile>/etc/argus-tls/tls.key</privateKeyFile>
+              <verificationMode>none</verificationMode>
+              <loadDefaultCAFile>false</loadDefaultCAFile>
+              <disableProtocols>sslv2,sslv3,tlsv1,tlsv1_1</disableProtocols>
+              <preferServerCiphers>true</preferServerCiphers>
+            </server>
+            <client>
+              <caConfig>/etc/argus-tls/ca.crt</caConfig>
+              <loadDefaultCAFile>false</loadDefaultCAFile>
+              <verificationMode>strict</verificationMode>
+              <extendedVerification>true</extendedVerification>
+              <disableProtocols>sslv2,sslv3,tlsv1,tlsv1_1</disableProtocols>
+              <invalidCertificateHandler><name>RejectCertificateHandler</name></invalidCertificateHandler>
+            </client>
+          </openSSL>
+        </clickhouse>
+      {{- end }}
       {{- if .Values.backup.enabled }}
       # Plain layout: backup files keep their names in Blob, no local metadata,
       # so any (new) server can RESTORE from them.
@@ -275,7 +301,12 @@ spec:
                 {{- range $i := until (int .Values.clickhouse.replicas) }}
                 <replica>
                   <host>chi-argus-clickhouse-argus-cluster-0-{{ $i }}</host>
+                  {{- if $.Values.tls.internal.enabled }}
+                  <port>9440</port>
+                  <secure>1</secure>
+                  {{- else }}
                   <port>9000</port>
+                  {{- end }}
                   <user>default</user>
                   <password from_env="CLICKHOUSE_PASSWORD"/>
                 </replica>
@@ -302,6 +333,10 @@ spec:
               port: 8123
             - name: tcp
               port: 9000
+            {{- if .Values.tls.internal.enabled }}
+            - name: tcp-secure
+              port: 9440
+            {{- end }}
     podTemplates:
       - name: clickhouse-template
         metadata:
@@ -327,6 +362,12 @@ spec:
                       key: CLICKHOUSE_PASSWORD
               resources:
                 {{- toYaml .Values.clickhouse.resources | nindent 16 }}
+              {{- if .Values.tls.internal.enabled }}
+              volumeMounts:
+                - name: argus-tls
+                  mountPath: /etc/argus-tls
+                  readOnly: true
+              {{- end }}
               livenessProbe:
                 httpGet:
                   path: /ping
@@ -343,6 +384,13 @@ spec:
                 periodSeconds: 5
                 timeoutSeconds: 10
                 failureThreshold: 15
+          {{- if .Values.tls.internal.enabled }}
+          volumes:
+            - name: argus-tls
+              secret:
+                secretName: argus-tls
+                defaultMode: 0444   # clickhouse runs as uid 101
+          {{- end }}
     volumeClaimTemplates:
       - name: data-storage
         # Retain: PVC delete must not destroy telemetry (StorageClass reclaimPolicy)

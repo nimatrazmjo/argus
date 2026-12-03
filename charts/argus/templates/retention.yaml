@@ -95,11 +95,16 @@ data:
     signoz_logs	{{ $t }}	_retention_days	{{ $r.logs.days | int }}
     signoz_logs	{{ $t }}	_retention_days_cold	{{ $r.logs.coldAfterDays | int }}
     {{- end }}
+  {{- if .Values.tls.internal.enabled }}
+  client.xml: |
+    {{- include "argus.chClientConfig" . | nindent 4 }}
+  {{- end }}
   apply.sh: |
     #!/bin/bash
     # Idempotent: ALTER only when the live TTL / default differs from desired.
     set -uo pipefail
-    CH=(clickhouse-client --host "$CH_HOST" --port 9000 --user default --password "$CLICKHOUSE_PASSWORD" --format TSVRaw)
+    CH=(clickhouse-client --host "$CH_HOST" --port "${CH_PORT:-9000}" --user default --password "$CLICKHOUSE_PASSWORD" --format TSVRaw)
+    [ -n "${CH_CONFIG:-}" ] && CH+=(--config-file "$CH_CONFIG")   # TLS: secure, CA, hostname check
     q() { "${CH[@]}" --query "$1"; }
     norm() { tr -d ' ()' | sed -e 's/DELETE//g'; }
     for _ in $(seq 1 60); do   # wait for SigNoz migrator

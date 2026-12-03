@@ -168,7 +168,8 @@ spec:
             storage: {{ $gw.persistentQueue.size }}
   {{- end }}
   {{- $ext := .Values.otel.external }}
-  {{- if or $gw.persistentQueue.enabled (and $ext.enabled $ext.tls.secretName) }}
+  {{- $tlsIn := .Values.tls.internal.enabled }}
+  {{- if or $gw.persistentQueue.enabled (and $ext.enabled $ext.tls.secretName) $tlsIn }}
   volumeMounts:
     {{- if $gw.persistentQueue.enabled }}
     - name: queue
@@ -179,12 +180,24 @@ spec:
       mountPath: /etc/otlp-tls
       readOnly: true
     {{- end }}
+    {{- if $tlsIn }}
+    - name: argus-tls
+      mountPath: /etc/argus-tls
+      readOnly: true
+    {{- end }}
   {{- end }}
-  {{- if and $ext.enabled $ext.tls.secretName }}
+  {{- if or (and $ext.enabled $ext.tls.secretName) $tlsIn }}
   volumes:
+    {{- if and $ext.enabled $ext.tls.secretName }}
     - name: otlp-tls
       secret:
         secretName: {{ $ext.tls.secretName }}
+    {{- end }}
+    {{- if $tlsIn }}
+    - name: argus-tls
+      secret:
+        secretName: argus-tls
+    {{- end }}
   {{- end }}
   env:
     - name: GOMEMLIMIT
@@ -207,6 +220,14 @@ spec:
             endpoint: 0.0.0.0:4317
           http:
             endpoint: 0.0.0.0:4318
+      {{- if $tlsIn }}
+      # Argus node + cluster collectors (TLS, Secret argus-tls).
+      otlp/internal:
+        protocols:
+          grpc:
+            endpoint: 0.0.0.0:{{ .Values.tls.internal.otlpPort }}
+            tls: {cert_file: /etc/argus-tls/tls.crt, key_file: /etc/argus-tls/tls.key, min_version: "1.2", reload_interval: 1h}
+      {{- end }}
       {{- if $ext.enabled }}
       # Outside-the-cluster workloads (internal LB). Token required.
       otlp/external:
@@ -370,6 +391,7 @@ spec:
 
     exporters:
       {{- if .Values.otel.rawClickhouseExport.enabled }}
+      {{- if $tlsIn }}{{ fail "otel.rawClickhouseExport is not supported with tls.internal.enabled" }}{{ end }}
       clickhouse:
         endpoint: "tcp://clickhouse-argus-clickhouse.{{ .Release.Namespace }}.svc.cluster.local:9000"
         database: "default"
@@ -390,7 +412,12 @@ spec:
       otlp/signoz:
         endpoint: "signoz-otel-collector.{{ .Release.Namespace }}.svc.cluster.local:4317"
         tls:
+          {{- if $tlsIn }}
+          ca_file: /etc/argus-tls/ca.crt
+          min_version: "1.2"
+          {{- else }}
           insecure: true
+          {{- end }}
         timeout: 30s
         sending_queue:
           enabled: true
@@ -440,15 +467,15 @@ spec:
       {{- $exp := printf "[%sotlp/signoz]" (ternary "clickhouse, " "" .Values.otel.rawClickhouseExport.enabled) }}
       pipelines:
         traces:
-          receivers: [otlp]
+          receivers: [otlp{{ if $tlsIn }}, otlp/internal{{ end }}]
           processors: [memory_limiter, resource/identity, transform/cluster, k8sattributes, transform/redaction, transform/cardinality, batch]
           exporters: {{ $exp }}
         metrics:
-          receivers: [otlp]
+          receivers: [otlp{{ if $tlsIn }}, otlp/internal{{ end }}]
           processors: [memory_limiter, resource/identity, transform/cluster, k8sattributes, transform/redaction, transform/cardinality, batch]
           exporters: {{ $exp }}
         logs:
-          receivers: [otlp]
+          receivers: [otlp{{ if $tlsIn }}, otlp/internal{{ end }}]
           processors: [memory_limiter, resource/identity, transform/cluster, k8sattributes, filter/log_level, transform/redaction, transform/cardinality, batch]
           exporters: {{ $exp }}
         {{- if $ext.enabled }}
@@ -513,9 +540,25 @@ spec:
         resources:
           requests:
             storage: 1Gi
+  {{- end }}
+  {{- if or $eh .Values.tls.internal.enabled }}
   volumeMounts:
+    {{- if $eh }}
     - name: checkpoint
       mountPath: /var/lib/otelcol/checkpoint
+    {{- end }}
+    {{- if .Values.tls.internal.enabled }}
+    - name: argus-tls
+      mountPath: /etc/argus-tls
+      readOnly: true
+    {{- end }}
+  {{- end }}
+  {{- if .Values.tls.internal.enabled }}
+  volumes:
+    - name: argus-tls
+      secret:
+        secretName: argus-tls
+        items: [{key: ca.crt, path: ca.crt}]
   {{- end }}
   env:
     - name: GOMEMLIMIT
@@ -606,9 +649,16 @@ spec:
       {{- end }}
     exporters:
       otlp/gateway:
-        endpoint: "argus-gateway-collector.{{ .Release.Namespace }}.svc.cluster.local:4317"
+        {{- if $.Values.tls.internal.enabled }}
+        endpoint: "argus-gateway-collector.{{ $.Release.Namespace }}.svc.cluster.local:{{ $.Values.tls.internal.otlpPort }}"
+        tls:
+          ca_file: /etc/argus-tls/ca.crt
+          min_version: "1.2"
+        {{- else }}
+        endpoint: "argus-gateway-collector.{{ $.Release.Namespace }}.svc.cluster.local:4317"
         tls:
           insecure: true
+        {{- end }}
         sending_queue:
           enabled: true
         retry_on_failure:
@@ -674,10 +724,21 @@ spec:
     - name: varlogpods
       mountPath: /var/log/pods
       readOnly: true
+    {{- if .Values.tls.internal.enabled }}
+    - name: argus-tls
+      mountPath: /etc/argus-tls
+      readOnly: true
+    {{- end }}
   volumes:
     - name: varlogpods
       hostPath:
         path: /var/log/pods
+    {{- if .Values.tls.internal.enabled }}
+    - name: argus-tls
+      secret:
+        secretName: argus-tls
+        items: [{key: ca.crt, path: ca.crt}]
+    {{- end }}
   config:
     receivers:
       otlp:
@@ -731,9 +792,16 @@ spec:
 
     exporters:
       otlp/gateway:
-        endpoint: "argus-gateway-collector.{{ .Release.Namespace }}.svc.cluster.local:4317"
+        {{- if $.Values.tls.internal.enabled }}
+        endpoint: "argus-gateway-collector.{{ $.Release.Namespace }}.svc.cluster.local:{{ $.Values.tls.internal.otlpPort }}"
+        tls:
+          ca_file: /etc/argus-tls/ca.crt
+          min_version: "1.2"
+        {{- else }}
+        endpoint: "argus-gateway-collector.{{ $.Release.Namespace }}.svc.cluster.local:4317"
         tls:
           insecure: true
+        {{- end }}
 
     service:
       pipelines:

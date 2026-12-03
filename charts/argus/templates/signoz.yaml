@@ -45,7 +45,7 @@ spec:
             - name: CLICKHOUSE_HOST
               value: "clickhouse-argus-clickhouse.{{ .Release.Namespace }}.svc.cluster.local"
             - name: CLICKHOUSE_PORT
-              value: "9000"
+              value: {{ ternary "9440" "9000" .Values.tls.internal.enabled | quote }}
             - name: CLICKHOUSE_HTTP_PORT
               value: "8123"
             - name: CLICKHOUSE_USER
@@ -66,9 +66,10 @@ spec:
             - name: CLICKHOUSE_METER_DATABASE
               value: "signoz_meter"
             - name: CLICKHOUSE_SECURE
-              value: "false"
+              value: {{ .Values.tls.internal.enabled | quote }}
+            {{- include "argus.caEnv" . | nindent 12 }}
             - name: SIGNOZ_TELEMETRYSTORE_CLICKHOUSE_DSN
-              value: "tcp://default:$(CLICKHOUSE_PASSWORD)@clickhouse-argus-clickhouse.{{ .Release.Namespace }}.svc.cluster.local:9000"
+              value: {{ include "argus.chDsn" (list $ "$(CLICKHOUSE_PASSWORD)" "") | quote }}
             - name: SIGNOZ_TELEMETRYSTORE_CLICKHOUSE_CLUSTER
               value: "cluster"
             - name: TELEMETRY_ENABLED
@@ -139,6 +140,7 @@ spec:
           volumeMounts:
             - name: signoz-db
               mountPath: /var/lib/signoz/
+            {{- include "argus.caMount" . | nindent 12 }}
           resources:
             requests:
               cpu: 100m
@@ -150,6 +152,7 @@ spec:
         - name: signoz-db
           persistentVolumeClaim:
             claimName: signoz-storage
+        {{- include "argus.caVolume" . | nindent 8 }}
 ---
 apiVersion: v1
 kind: Service
@@ -185,12 +188,19 @@ metadata:
 data:
   config.yaml: |
     receivers:
+      # Only the Argus gateway sends here.
       otlp:
         protocols:
           grpc:
             endpoint: 0.0.0.0:4317
+            {{- if .Values.tls.internal.enabled }}
+            tls: {cert_file: /etc/argus-tls/tls.crt, key_file: /etc/argus-tls/tls.key, min_version: "1.2", reload_interval: 1h}
+            {{- end }}
           http:
             endpoint: 0.0.0.0:4318
+            {{- if .Values.tls.internal.enabled }}
+            tls: {cert_file: /etc/argus-tls/tls.crt, key_file: /etc/argus-tls/tls.key, min_version: "1.2", reload_interval: 1h}
+            {{- end }}
 
     processors:
       batch:
@@ -241,26 +251,26 @@ data:
 
     exporters:
       clickhousetraces:
-        datasource: tcp://default:${env:CLICKHOUSE_PASSWORD}@clickhouse-argus-clickhouse.{{ .Release.Namespace }}.svc.cluster.local:9000/signoz_traces
+        datasource: {{ include "argus.chDsn" (list $ "${env:CLICKHOUSE_PASSWORD}" "signoz_traces") }}
         low_cardinal_exception_grouping: false
         use_new_schema: true
         timeout: 45s
       signozclickhousemetrics:
-        dsn: tcp://default:${env:CLICKHOUSE_PASSWORD}@clickhouse-argus-clickhouse.{{ .Release.Namespace }}.svc.cluster.local:9000/signoz_metrics
+        dsn: {{ include "argus.chDsn" (list $ "${env:CLICKHOUSE_PASSWORD}" "signoz_metrics") }}
         timeout: 45s
       clickhouselogsexporter:
-        dsn: tcp://default:${env:CLICKHOUSE_PASSWORD}@clickhouse-argus-clickhouse.{{ .Release.Namespace }}.svc.cluster.local:9000/signoz_logs
+        dsn: {{ include "argus.chDsn" (list $ "${env:CLICKHOUSE_PASSWORD}" "signoz_logs") }}
         timeout: 45s
         use_new_schema: true
       metadataexporter:
         enabled: true
-        dsn: tcp://default:${env:CLICKHOUSE_PASSWORD}@clickhouse-argus-clickhouse.{{ .Release.Namespace }}.svc.cluster.local:9000/signoz_metadata
+        dsn: {{ include "argus.chDsn" (list $ "${env:CLICKHOUSE_PASSWORD}" "signoz_metadata") }}
         timeout: 45s
         tenant_id: default
         cache:
           provider: in_memory
       signozclickhousemeter:
-        dsn: tcp://default:${env:CLICKHOUSE_PASSWORD}@clickhouse-argus-clickhouse.{{ .Release.Namespace }}.svc.cluster.local:9000/signoz_meter
+        dsn: {{ include "argus.chDsn" (list $ "${env:CLICKHOUSE_PASSWORD}" "signoz_meter") }}
         timeout: 45s
         sending_queue:
           enabled: false
@@ -319,7 +329,7 @@ spec:
             - name: CLICKHOUSE_HOST
               value: "clickhouse-argus-clickhouse.{{ .Release.Namespace }}.svc.cluster.local"
             - name: CLICKHOUSE_PORT
-              value: "9000"
+              value: {{ ternary "9440" "9000" .Values.tls.internal.enabled | quote }}
             - name: CLICKHOUSE_USER
               value: "default"
             - name: CLICKHOUSE_PASSWORD
@@ -335,6 +345,7 @@ spec:
               value: "signoz_logs"
             - name: CLICKHOUSE_METER_DATABASE
               value: "signoz_meter"
+            {{- include "argus.caEnv" . | nindent 12 }}
           ports:
             - name: otlp-grpc
               containerPort: 4317
@@ -367,6 +378,12 @@ spec:
           volumeMounts:
             - name: config
               mountPath: /etc/otel
+            {{- if .Values.tls.internal.enabled }}
+            - name: argus-tls
+              mountPath: /etc/argus-tls
+              readOnly: true
+            {{- include "argus.caMount" . | nindent 12 }}
+            {{- end }}
           resources:
             requests:
               cpu: 100m
@@ -378,6 +395,13 @@ spec:
         - name: config
           configMap:
             name: signoz-otel-collector-config
+        {{- if .Values.tls.internal.enabled }}
+        - name: argus-tls
+          secret:
+            secretName: argus-tls
+            defaultMode: 0444
+        {{- include "argus.caVolume" . | nindent 8 }}
+        {{- end }}
 ---
 apiVersion: v1
 kind: Service

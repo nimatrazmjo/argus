@@ -62,6 +62,10 @@ locals {
       otlp-ingest-token    = random_password.otlp_ingest.result
       teams-webhook-url    = var.teams_webhook_url
       smtp-password        = var.smtp_password
+      # internal TLS (tls.tf); names = chart secrets.keyvault.objects.tls*
+      argus-tls-ca-crt = tls_self_signed_cert.ca.cert_pem
+      argus-tls-crt    = tls_locally_signed_cert.internal.cert_pem
+      argus-tls-key    = tls_private_key.internal.private_key_pem
     }
   )
 }

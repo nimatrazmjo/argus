@@ -19,6 +19,7 @@ output.
 | Event Hub (private) + diagnostic settings on `diagnostic_resource_ids` | ✅ | ✅ | ✅ |
 | UAMI `collector` (Event Hubs Data Receiver, Monitoring Reader) | ✅ | ✅ | ✅ |
 | `otlp-ingest-token` + optional private DNS record for the OTLP LB | ✅ | ✅ | ✅ |
+| Internal TLS: private CA + internal cert → KV `argus-tls-*` (`tls.tf`) | ✅ | ✅ | ✅ |
 
 Existing inputs: resource group, AKS cluster, private-endpoint subnet, private
 DNS zones (`privatelink.vaultcore.azure.net`, `privatelink.blob.core.windows.net`, `privatelink.servicebus.windows.net`,
@@ -55,6 +56,10 @@ and run `./deploy.sh --env prod`.
 - Rotating a secret: `terraform apply -replace='module.argus.random_password.generated["<name>"]'`,
   then restart the consuming pods (CSI sync).
 - Keycloak uses the PostgreSQL admin login (`keycloak`); TLS `verify-full`.
+- Internal cert (2y) re-issues on any `apply` within 60 days of expiry —
+  apply at least monthly, then pods pick it up via CSI rotation (ClickHouse and
+  collectors reload certs). CA rotation: `-replace=module.argus.tls_private_key.ca`
+  then restart all Argus pods.
 - Backups: blob versions are WORM for `backup.retention_days`, deleted by
   lifecycle at +7d. Lock immutability by hand after the first restore drill
   (irreversible): `docs/runbooks/clickhouse-backup-restore.md`.

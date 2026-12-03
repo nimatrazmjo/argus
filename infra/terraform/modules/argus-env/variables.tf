@@ -139,3 +139,9 @@ variable "otlp_dns" {
   })
   default = null
 }
+
+variable "tls_max_clickhouse_replicas" {
+  description = "ClickHouse replica short names put in the internal cert SANs (chi-argus-clickhouse-argus-cluster-0-<i>)."
+  type        = number
+  default     = 5
+}

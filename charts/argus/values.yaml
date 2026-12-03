@@ -85,6 +85,22 @@ secrets:
       teamsWebhookUrl: teams-webhook-url           # Teams Workflows webhook URL
       smtpPassword: smtp-password
       otlpIngestToken: otlp-ingest-token           # bearer token for external OTLP
+      tlsCaCrt: argus-tls-ca-crt                   # internal TLS (tls.internal.enabled)
+      tlsCrt: argus-tls-crt
+      tlsKey: argus-tls-key
+
+# TLS on Argus-internal hops (Secret argus-tls: tls.crt, tls.key, ca.crt).
+# ClickHouse: clients use 9440 (CA + hostname verified), replicas talk TLS via
+# the `cluster` alias; plaintext 9000 only for replica peers (operator's own
+# cluster), 8123 only for the operator/SigNoz. OTLP: node + cluster collectors
+# -> gateway :4327, gateway -> SigNoz collector :4317. Apps keep plaintext
+# 4317/4318 (NetworkPolicy). Keeper (2181) and replication fetches (9009) stay
+# plaintext inside the namespace.
+# Secret source: keyvault = Terraform tls.tf (argus-tls-*); generate = chart CA.
+tls:
+  internal:
+    enabled: false
+    otlpPort: 4327
 
 # Optional components
 llm:

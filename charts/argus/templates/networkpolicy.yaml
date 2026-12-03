@@ -74,9 +74,25 @@ spec:
         {{- end }}
         {{- end }}
       ports:
+        {{- if .Values.tls.internal.enabled }}
+        - {port: 9440, protocol: TCP}   # TLS only; plaintext 9000 not reachable for clients
+        {{- else }}
         - {port: 8123, protocol: TCP}
         - {port: 9000, protocol: TCP}
-    # replica <-> replica: Distributed queries + part fetches
+        {{- end }}
+    {{- if .Values.tls.internal.enabled }}
+    # HTTP (plaintext): operator reconcile/metrics, SigNoz (legacy HTTP setting)
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: altinity-clickhouse-operator
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: signoz
+      ports:
+        - {port: 8123, protocol: TCP}
+    {{- end }}
+    # replica <-> replica: Distributed queries (9440 with TLS) + part fetches
     - from:
         - podSelector:
             matchLabels:
@@ -84,6 +100,7 @@ spec:
       ports:
         - {port: 9000, protocol: TCP}
         - {port: 9009, protocol: TCP}
+        - {port: 9440, protocol: TCP}
 ---
 # Keeper: ClickHouse + operator clients, Raft between keepers.
 apiVersion: networking.k8s.io/v1
