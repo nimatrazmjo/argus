@@ -151,6 +151,13 @@ backup:
     container: argus-backup
   logDays: 60              # argus_ops.backup_log TTL
   timeoutSeconds: 21600    # per run
+  # SigNoz sqlite PVC (users, dashboards, channels): daily CSI VolumeSnapshot
+  # (crash-consistent = safe for sqlite). Independent of backup.enabled.
+  signozDb:
+    enabled: false
+    schedule: "17 3 * * *"
+    snapshotClass: csi-azuredisk-vsc   # AKS built-in (incremental)
+    keep: 14                           # newest N ready snapshots kept
 
 # Placement of ClickHouse / Keeper (data) and the OTel gateway on shared nodes.
 scheduling:

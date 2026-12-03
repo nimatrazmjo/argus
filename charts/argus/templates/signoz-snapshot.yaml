@@ -1,0 +1,163 @@
+{{- if .Values.backup.signozDb.enabled }}
+{{- $s := .Values.backup.signozDb }}
+# Daily CSI VolumeSnapshot of the SigNoz sqlite PVC (users, dashboards, alert
+# channels, saved views). Restore: docs/runbooks/clickhouse-backup-restore.md
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: argus-signoz-snapshot
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "argus.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: argus-signoz-snapshot
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "argus.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["snapshot.storage.k8s.io"]
+    resources: ["volumesnapshots"]
+    verbs: ["create", "get", "list", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: argus-signoz-snapshot
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "argus.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: argus-signoz-snapshot
+subjects:
+  - kind: ServiceAccount
+    name: argus-signoz-snapshot
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: argus-signoz-snapshot
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "argus.labels" . | nindent 4 }}
+data:
+  snapshot.py: |
+    # Create a VolumeSnapshot of PVC, wait until ready, then keep the newest KEEP
+    # ready snapshots (prune only after a good one). Stdlib only.
+    import datetime, json, os, ssl, sys, time, urllib.parse, urllib.request
+    SA = "/var/run/secrets/kubernetes.io/serviceaccount"
+    ns = open(f"{SA}/namespace").read().strip()
+    tok = open(f"{SA}/token").read().strip()
+    ctx = ssl.create_default_context(cafile=f"{SA}/ca.crt")
+    api = os.environ.get("API", f"https://{os.environ['KUBERNETES_SERVICE_HOST']}:{os.environ['KUBERNETES_SERVICE_PORT']}")
+    base = f"{api}/apis/snapshot.storage.k8s.io/v1/namespaces/{ns}/volumesnapshots"
+    pvc, cls, keep = os.environ["PVC"], os.environ["SNAPSHOT_CLASS"], int(os.environ["KEEP"])
+    timeout = int(os.environ.get("TIMEOUT_SECONDS", "900"))
+    label = "app.kubernetes.io/name=argus-signoz-snapshot"
+
+    def call(method, url, body=None):
+        req = urllib.request.Request(url, method=method, data=json.dumps(body).encode() if body else None,
+                                     headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json"})
+        with urllib.request.urlopen(req, context=ctx, timeout=30) as r:
+            return json.load(r)
+
+    name = "signoz-db-" + datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dt%H%M%Sz")
+    call("POST", base, {
+        "apiVersion": "snapshot.storage.k8s.io/v1", "kind": "VolumeSnapshot",
+        "metadata": {"name": name, "labels": {"app.kubernetes.io/name": "argus-signoz-snapshot"}},
+        "spec": {"volumeSnapshotClassName": cls, "source": {"persistentVolumeClaimName": pvc}},
+    })
+    print(f"created {name} from pvc/{pvc} (class {cls})", flush=True)
+
+    def give_up(msg):  # drop the bad snapshot so failures don't pile up
+        try:
+            call("DELETE", f"{base}/{name}")
+        except Exception as e:
+            print(f"could not delete {name}: {e}", flush=True)
+        sys.exit(msg)
+
+    deadline = time.time() + timeout
+    while True:
+        st = call("GET", f"{base}/{name}").get("status") or {}
+        if st.get("readyToUse"):
+            print(f"{name} ready, size {st.get('restoreSize')}", flush=True)
+            break
+        if st.get("error"):
+            give_up(f"{name} failed: {st['error'].get('message')}")
+        if time.time() > deadline:
+            give_up(f"{name} not ready after {timeout}s")
+        time.sleep(10)
+
+    items = call("GET", f"{base}?labelSelector={urllib.parse.quote(label)}")["items"]
+    ready = sorted((i for i in items if (i.get("status") or {}).get("readyToUse")),
+                   key=lambda i: i["metadata"]["creationTimestamp"], reverse=True)
+    for old in ready[keep:]:
+        call("DELETE", f"{base}/{old['metadata']['name']}")
+        print(f"pruned {old['metadata']['name']}", flush=True)
+    print(f"kept {min(len(ready), keep)} ready snapshots", flush=True)
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: argus-signoz-snapshot
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: argus-signoz-snapshot-job
+    app.kubernetes.io/part-of: argus
+spec:
+  schedule: {{ $s.schedule | quote }}
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 1800
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: argus-signoz-snapshot-job
+            app.kubernetes.io/part-of: argus
+        spec:
+          restartPolicy: Never
+          serviceAccountName: argus-signoz-snapshot
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65534
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: snapshot
+              image: {{ include "argus.image" (list . "python:3.12-alpine") }}
+              imagePullPolicy: IfNotPresent
+              command: ["python3", "-u", "/etc/argus-snapshot/snapshot.py"]
+              env:
+                - name: PVC
+                  value: signoz-storage
+                - name: SNAPSHOT_CLASS
+                  value: {{ $s.snapshotClass | quote }}
+                - name: KEEP
+                  value: {{ $s.keep | quote }}
+              resources:
+                requests: {cpu: 10m, memory: 32Mi}
+                limits: {cpu: 100m, memory: 64Mi}
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+              volumeMounts:
+                - name: cfg
+                  mountPath: /etc/argus-snapshot
+          volumes:
+            - name: cfg
+              configMap:
+                name: argus-signoz-snapshot
+{{- end }}

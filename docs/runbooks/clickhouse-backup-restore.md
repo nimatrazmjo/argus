@@ -80,10 +80,47 @@ az storage account update -g <rg> -n stargusbk<env><sfx> --immutability-state Lo
 
 Then set `immutability_policy.state = "Locked"` in `backup.tf` so Terraform matches.
 
+## SigNoz DB (users, dashboards, channels, saved views)
+
+CronJob `argus-signoz-snapshot`, daily `17 3 * * *` UTC: CSI VolumeSnapshot of
+PVC `signoz-storage` (class `csi-azuredisk-vsc`, incremental Azure Disk
+snapshots), keeps the newest `ARGUS_BACKUP_RETENTION_DAYS` (default 14) ready
+snapshots. Crash-consistent; sqlite recovers as after a power loss. Alert rules
+are re-synced from git (`deploy/alerting/baseline-rules.json`) anyway.
+`ARGUS_SIGNOZ_SNAPSHOT=off` disables it. Covered by `ArgusBackupStale`.
+
+```bash
+kubectl -n $NS get volumesnapshot -l app.kubernetes.io/name=argus-signoz-snapshot
+```
+
+Restore (SigNoz down for a few minutes):
+
+```bash
+SNAP=signoz-db-20261203t031700z
+SIZE=$(kubectl -n $NS get pvc signoz-storage -o jsonpath='{.spec.resources.requests.storage}')
+SC=$(kubectl -n $NS get pvc signoz-storage -o jsonpath='{.spec.storageClassName}')
+kubectl -n $NS scale deploy/signoz --replicas=0
+kubectl -n $NS delete pvc signoz-storage --wait
+kubectl -n $NS apply -f - <<EOF
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: signoz-storage
+  labels: {app.kubernetes.io/name: signoz, app.kubernetes.io/managed-by: Helm}
+  annotations: {meta.helm.sh/release-name: argus, meta.helm.sh/release-namespace: $NS}
+spec:
+  storageClassName: $SC
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: $SIZE}}
+  dataSource: {apiGroup: snapshot.storage.k8s.io, kind: VolumeSnapshot, name: $SNAP}
+EOF
+kubectl -n $NS scale deploy/signoz --replicas=1
+```
+
+Helm labels/annotations let the next `deploy.sh` adopt the PVC.
+
 ## Not backed up
 
-- SigNoz sqlite PVC (users, dashboards, saved views). Alert rules come from git
-  (`deploy/alerting/baseline-rules.json`). Export dashboards as JSON after changes.
 - Keycloak: realm is rebuilt from the chart; its PostgreSQL has Azure PITR
   (`postgres.backup_retention_days`).
 - Keeper: rebuilt from ClickHouse on restore.

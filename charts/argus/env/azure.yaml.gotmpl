@@ -39,6 +39,8 @@ Optional:
   ARGUS_BLOB_ACCOUNT       storage account (required when cold tier = azure)
   ARGUS_BLOB_CONTAINER     default argus-cold
   ARGUS_BACKUP             off = no ClickHouse backups (default on)
+  ARGUS_SIGNOZ_SNAPSHOT    off = no daily SigNoz DB VolumeSnapshot (default on);
+                           keeps ARGUS_BACKUP_RETENTION_DAYS (default 14)
   ARGUS_INTERNAL_TLS       off = plaintext Argus-internal hops (default on; break-glass only)
   ARGUS_BACKUP_CONTAINER   default argus-backup
   ARGUS_BACKUP_SCHEDULE    cron, default "41 2 * * *" (UTC)
@@ -266,3 +268,6 @@ backup:
     storageAccount: {{ requiredEnv "ARGUS_BACKUP_ACCOUNT" | quote }}
     container: {{ env "ARGUS_BACKUP_CONTAINER" | default "argus-backup" | quote }}
   {{- end }}
+  signozDb:
+    enabled: {{ ne (env "ARGUS_SIGNOZ_SNAPSHOT") "off" }}
+    keep: {{ env "ARGUS_BACKUP_RETENTION_DAYS" | default "14" }}

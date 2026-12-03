@@ -402,7 +402,7 @@
               "type": "promql",
               "spec": {
                 "name": "A",
-                "query": "time() - max by (namespace) (kube_cronjob_status_last_successful_time{cronjob=\"argus-backup\"})"
+                "query": "time() - max by (namespace, cronjob) (kube_cronjob_status_last_successful_time{cronjob=~\"argus-backup|argus-signoz-snapshot\"})"
               }
             }
           ]
@@ -421,8 +421,8 @@
         "team": "platform"
       },
       "annotations": {
-        "summary": "No successful ClickHouse backup in {{$labels.namespace}} for 36h",
-        "description": "argus-backup CronJob has not succeeded in 36h: restore point is getting old. Check the job logs and argus_ops.backup_log (docs/runbooks/clickhouse-backup-restore.md)."
+        "summary": "No successful {{$labels.cronjob}} in {{$labels.namespace}} for 36h",
+        "description": "Backup CronJob {{$labels.cronjob}} has not succeeded in 36h: restore point is getting old. Check the job logs (docs/runbooks/clickhouse-backup-restore.md)."
       },
       "notificationSettings": {
         "groupBy": [],

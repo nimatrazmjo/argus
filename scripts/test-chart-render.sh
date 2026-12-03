@@ -208,7 +208,7 @@ for env in dev staging prod; do
 done
 has "$WORK/default.yaml" 'name: argus-backup$' && fail "local: backup rendered" || ok "local: no backup"
 out="$WORK/dev-nobackup.yaml"
-( unset ARGUS_BACKUP_ACCOUNT; ARGUS_BACKUP=off ARGUS_CLUSTER_NAME=p ARGUS_INGRESS_HOST=h ARGUS_KV_NAME=k ARGUS_KV_TENANT_ID=t ARGUS_KV_CLIENT_ID=c ARGUS_CH_CLIENT_ID=x \
+( unset ARGUS_BACKUP_ACCOUNT; ARGUS_BACKUP=off ARGUS_BACKUP_RETENTION_DAYS=7 ARGUS_CLUSTER_NAME=p ARGUS_INGRESS_HOST=h ARGUS_KV_NAME=k ARGUS_KV_TENANT_ID=t ARGUS_KV_CLIENT_ID=c ARGUS_CH_CLIENT_ID=x \
   helmfile -e dev -l name=argus template --skip-deps 2>/dev/null > "$out" )
 [ -s "$out" ] && ! has "$out" 'name: argus-backup$' && ! has "$out" 'azure_backup' && ok "ARGUS_BACKUP=off disables backup (no account needed)" || fail "ARGUS_BACKUP=off"
 ( unset ARGUS_BACKUP_ACCOUNT; ARGUS_CLUSTER_NAME=p ARGUS_INGRESS_HOST=h ARGUS_KV_NAME=k ARGUS_KV_TENANT_ID=t ARGUS_KV_CLIENT_ID=c ARGUS_CH_CLIENT_ID=x \
@@ -217,6 +217,14 @@ helm template a charts/argus --set backup.enabled=true --set backup.azure.storag
   && fail "backup without identity should fail" || ok "backup requires clickhouse.azureClientId"
 python3 -I -c "import json,sys; r=[x for x in json.load(open(sys.argv[1]))['rules'] if x['alert']=='ArgusBackupStale']; assert r and 'argus-backup' in r[0]['condition']['compositeQuery']['queries'][0]['spec']['query']" deploy/alerting/baseline-rules.json \
   && ok "ArgusBackupStale alert" || fail "stale backup alert"
+for env in dev staging prod; do
+  out="$WORK/$env.yaml"
+  has "$out" '^  name: argus-signoz-snapshot$' && has "$out" 'value: "csi-azuredisk-vsc"' && ok "$env: SigNoz DB snapshot CronJob" || fail "$env: signoz snapshot"
+done
+grep -A1 'name: KEEP' "$WORK/dev.yaml" | grep -q '"14"' && grep -A1 'name: KEEP' "$WORK/dev-nobackup.yaml" | grep -q '"7"' && ok "snapshot keep = ARGUS_BACKUP_RETENTION_DAYS (default 14)" || fail "snapshot keep"
+has "$WORK/default.yaml" 'argus-signoz-snapshot' && fail "local: snapshot rendered" || ok "local: no SigNoz snapshot"
+has "$WORK/dev-nobackup.yaml" 'name: argus-signoz-snapshot$' && ok "snapshot independent of ARGUS_BACKUP" || fail "snapshot tied to backup"
+grep -q 'argus-signoz-snapshot' deploy/alerting/baseline-rules.json && ok "stale alert covers SigNoz snapshot" || fail "snapshot alert"
 
 echo "== internal TLS (phase 7)"
 for env in dev staging prod; do
@@ -226,6 +234,7 @@ for env in dev staging prod; do
   grep -q 'svc.cluster.local:9000' "$out" && fail "$env: plaintext ClickHouse DSN left" || ok "$env: no plaintext ClickHouse DSNs"
   [ "$(grep -c 'svc.cluster.local:9440.*secure=true' "$out")" -ge 10 ] && ok "$env: Go clients secure=true" || fail "$env: secure DSNs"
   has "$out" 'value: /etc/ssl/certs:/etc/argus-ca' && ok "$env: Go trusts CA + system roots" || fail "$env: SSL_CERT_DIR"
+  [ "$(grep -c 'skip_verify=true' "$out")" = 4 ] && [ "$(awk '/^kind: Job/,/^---/' "$out" | grep -c 'skip_verify=true')" = 4 ] && ok "$env: skip_verify only in migrator (pod-IP dials)" || fail "$env: skip_verify scope"
   has "$out" 'argus-gateway-collector.argus-system.svc.cluster.local:4327' && ! has "$out" 'argus-gateway-collector.argus-system.svc.cluster.local:4317"' && ok "$env: collectors -> gateway over TLS" || fail "$env: internal otlp"
   awk '/otlp\/signoz:/,/timeout:/' "$out" | grep -q 'ca_file: /etc/argus-tls/ca.crt' && ok "$env: gateway -> SigNoz over TLS" || fail "$env: signoz tls"
   awk '/<replica>/,/<\/replica>/' "$out" | grep -q '<secure>1</secure>' && ok "$env: replica alias over TLS" || fail "$env: cluster alias"
