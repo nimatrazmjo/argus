@@ -160,7 +160,7 @@ Audit/security logs (k8s audit, Entra/Okta sign-ins, KV access, **Argus access l
 
 ## Phase 7 — Security & resilience
 
-- NetworkPolicy: default-deny in `argus-system`; allow OTLP into gateway only from cluster + ILB; ClickHouse only from gateway/SigNoz.
+- NetworkPolicy ✅ (ingress only): namespace default-deny (operators too); namespace pods talk except data tier; ClickHouse only from SigNoz, SigNoz collector, migrator, retention, operator (+ gateway if raw export) and peers; Keeper only from ClickHouse/operator/peers; OTLP 4317/4318 from every namespace; external OTLP from `ARGUS_OTLP_ALLOWED_CIDRS` (default RFC1918); oauth2-proxy/Keycloak from `ARGUS_INGRESS_NAMESPACE` (default any); OTel operator webhook 9443 open (API server). Egress open (DNS, Azure, Okta, SMTP, Teams). Not live-tested on AKS's policy engine yet.
 - TLS on in-cluster OTLP and ClickHouse native port.
 - ClickHouse `BACKUP … TO AzureBlobStorage` CronJob → backup container; restore drill runbook.
 - Defender for Containers (if not on).

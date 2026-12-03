@@ -162,3 +162,16 @@ topologySpreadConstraints:
 {{- else }}{{ fail (printf "memory limit %q must end in Mi or Gi" $m) }}{{ end -}}
 {{- div (mul $mi 80) 100 }}MiB
 {{- end }}
+
+{{- /* Ingress controller namespace(s); [] = any namespace. */}}
+{{- define "argus.np.ingressFrom" -}}
+{{- if .Values.networkPolicy.ingressNamespaces }}
+- namespaceSelector:
+    matchExpressions:
+      - key: kubernetes.io/metadata.name
+        operator: In
+        values: {{ toJson .Values.networkPolicy.ingressNamespaces }}
+{{- else }}
+- namespaceSelector: {}
+{{- end }}
+{{- end }}

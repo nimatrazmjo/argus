@@ -125,7 +125,6 @@ for env in dev staging prod; do
   has "$out" "allowed-group=argus-viewers" && has "$out" "allowed-group=argus-admins" && ok "$env: Okta group gate" || fail "$env: groups"
   has "$out" "name: SIGNOZ_USER_ROOT_ENABLED" && ok "$env: SigNoz root admin (signup closed)" || fail "$env: root user"
   has "$out" "name: SIGNOZ_STATSREPORTER_ENABLED" && has "$out" "name: SIGNOZ_ANALYTICS_ENABLED" && ok "$env: SigNoz phone-home off" || fail "$env: analytics"
-  has "$out" "^kind: NetworkPolicy" && ok "$env: SigNoz NetworkPolicy" || fail "$env: netpol"
   has "$out" "sslmode=verify-full" && ok "$env: Keycloak DB TLS verify-full" || fail "$env: kc db tls"
   has "$out" "key: SIGNOZ_ROOT_PASSWORD }" && has "$out" "key: OAUTH2_COOKIE_SECRET }" && ok "$env: auth secrets from Key Vault" || fail "$env: auth secrets kv"
   has "$out" "cookie-secure=true" && ok "$env: secure cookie" || fail "$env: cookie"
@@ -171,6 +170,32 @@ for env in dev staging prod; do
 done
 has "$WORK/default.yaml" "argus-otlp-external" && fail "local: external LB rendered" || ok "local: no external LB"
 helm template a charts/argus --set otel.azure.eventHub.enabled=true >/dev/null 2>&1 && fail "eventhub without identity should fail" || ok "Azure sources require identity"
+
+echo "== network policy (phase 7)"
+np() { awk -v n="$2" '/^kind: NetworkPolicy/{p=0} /^kind: NetworkPolicy/{buf=$0; getline; buf=buf"\n"$0; getline; if ($0 ~ "name: "n"$") p=1; if(p) print buf; next} p && /^---/{exit} p' "$1"; }
+for env in dev staging prod; do
+  out="$WORK/$env.yaml"
+  np "$out" argus-default-deny-ingress | grep -q 'podSelector: {}' && ok "$env: namespace default-deny" || fail "$env: default-deny"
+  np "$out" argus-allow-namespace | grep -A3 'operator: NotIn' | grep -q 'argus-clickhouse' && ok "$env: data tier excluded from namespace allow" || fail "$env: namespace allow"
+  ch=$(np "$out" argus-clickhouse)
+  for c in signoz signoz-otel-collector signoz-schema-migrator argus-retention altinity-clickhouse-operator; do
+    echo "$ch" | grep -q "app.kubernetes.io/name: $c\$" || fail "$env: ClickHouse client $c not allowed"
+  done
+  echo "$ch" | grep -qE 'namespaceSelector|ipBlock|argus-gateway' && fail "$env: ClickHouse open beyond clients" || ok "$env: ClickHouse only from its clients"
+  np "$out" argus-keeper | grep -q 'namespaceSelector' && fail "$env: keeper open" || ok "$env: keeper only from ClickHouse/operator/peers"
+  np "$out" argus-otlp-in-cluster | grep -q "argus-system.argus-gateway" && ok "$env: OTLP from all namespaces to gateway" || fail "$env: otlp in-cluster"
+  np "$out" argus-otlp-external | grep -q 'cidr: "\?10.0.0.0/8' && ok "$env: external OTLP RFC1918 only" || fail "$env: otlp external cidrs"
+  np "$out" argus-ingress-controller | grep -q 'kubernetes.io/metadata.name' && fail "$env: ingress ns set without ARGUS_INGRESS_NAMESPACE" || ok "$env: ingress from any ns by default"
+  np "$out" argus-otel-operator-webhook | grep -q 'port: 9443' && ok "$env: operator webhook reachable" || fail "$env: webhook"
+done
+out="$WORK/prod-ingns.yaml"
+ARGUS_INGRESS_NAMESPACE="traefik-prod, traefik" ARGUS_OTLP_ALLOWED_CIDRS="10.50.0.0/16" ARGUS_CLUSTER_NAME=p ARGUS_INGRESS_HOST=h ARGUS_KV_NAME=k ARGUS_KV_TENANT_ID=t ARGUS_KV_CLIENT_ID=c ARGUS_BLOB_ACCOUNT=s ARGUS_CH_CLIENT_ID=x \
+  helmfile -e prod -l name=argus template --skip-deps 2>/dev/null > "$out"
+np "$out" argus-ingress-controller | grep -A4 'kubernetes.io/metadata.name' | grep -q 'traefik-prod' && ok "prod: ingress only from ARGUS_INGRESS_NAMESPACE" || fail "prod: ingress ns"
+np "$out" argus-otlp-external | grep -q '10.50.0.0/16' && ! np "$out" argus-otlp-external | grep -q '172.16' && ok "prod: ARGUS_OTLP_ALLOWED_CIDRS replaces default" || fail "prod: otlp cidrs"
+has "$WORK/default.yaml" '^kind: NetworkPolicy' && fail "local: NetworkPolicy rendered" || ok "local: no NetworkPolicy"
+helm template a charts/argus --set networkPolicy.enabled=true --set otel.rawClickhouseExport.enabled=true 2>/dev/null \
+  | awk '/name: argus-clickhouse$/,/^---/' | grep -q 'argus-system.argus-gateway\|a.argus-gateway\|default.argus-gateway' && ok "raw export: gateway may reach ClickHouse" || fail "raw export gateway"
 
 echo "== local env"
 out="$WORK/default.yaml"

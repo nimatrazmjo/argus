@@ -27,6 +27,9 @@ Optional:
   ARGUS_MONITOR_RESOURCE_GROUPS  comma-separated RGs to scrape (default: whole subscription)
   ARGUS_OTLP_LB_IP / ARGUS_OTLP_LB_SUBNET  static IP / subnet for the OTLP internal LB
   ARGUS_OTLP_TLS_SECRET    TLS Secret for external OTLP (default: plaintext inside VNet)
+  ARGUS_INGRESS_NAMESPACE  ingress controller namespace(s), comma-separated; NetworkPolicy
+                           lets only these reach oauth2-proxy/Keycloak (default: any)
+  ARGUS_OTLP_ALLOWED_CIDRS source CIDRs for external OTLP (default: RFC1918)
   ARGUS_CH_ALLOWED_CIDRS   comma-separated CIDRs allowed to log in to ClickHouse;
                            default ::/0 = all pods (Service is ClusterIP, in-cluster only)
   ARGUS_COLD_TIER          azure|none; default prod=azure, dev/staging=none
@@ -139,6 +142,18 @@ signoz:
     email: {{ requiredEnv "ARGUS_SIGNOZ_ADMIN_EMAIL" | quote }}
 networkPolicy:
   enabled: true
+  {{- with env "ARGUS_INGRESS_NAMESPACE" }}
+  ingressNamespaces:
+  {{- range splitList "," . }}
+    - {{ trim . | quote }}
+  {{- end }}
+  {{- end }}
+  {{- with env "ARGUS_OTLP_ALLOWED_CIDRS" }}
+  otlpExternalCidrs:
+  {{- range splitList "," . }}
+    - {{ trim . | quote }}
+  {{- end }}
+  {{- end }}
 llm:
   enabled: false
 rum:

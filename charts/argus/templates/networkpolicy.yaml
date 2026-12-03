@@ -1,19 +1,230 @@
 {{- if .Values.networkPolicy.enabled }}
-# SigNoz UI/API only from pods in this namespace (oauth2-proxy, alert sync,
-# retention). The ingress controller reaches oauth2-proxy, never SigNoz.
+{{- $ns := .Release.Namespace }}
+{{- $np := .Values.networkPolicy }}
+{{- $collector := dict "app.kubernetes.io/component" "opentelemetry-collector" }}
+# Default deny: every pod in the namespace (chart + operators) accepts nothing
+# unless a policy below allows it. Ingress only; egress stays open (DNS, API
+# server, Key Vault, Blob, Event Hub, Okta, SMTP, Teams).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: argus-signoz-namespace-only
-  namespace: {{ .Release.Namespace }}
+  name: argus-default-deny-ingress
+  namespace: {{ $ns }}
+  labels:
+    {{- include "argus.labels" . | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+---
+# Pods in this namespace talk to each other (SigNoz, Keycloak, collectors,
+# kube-state-metrics, metrics ports) — except the data tier, below.
+# SigNoz is reachable only from here: the ingress controller hits
+# oauth2-proxy, never SigNoz, so the Okta gate can't be bypassed.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: argus-allow-namespace
+  namespace: {{ $ns }}
+  labels:
+    {{- include "argus.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: NotIn
+        values: [argus-clickhouse, argus-keeper]
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {}
+---
+# ClickHouse: only its writers/readers. Holds all telemetry (PII after redaction).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: argus-clickhouse
+  namespace: {{ $ns }}
   labels:
     {{- include "argus.labels" . | nindent 4 }}
 spec:
   podSelector:
     matchLabels:
-      app.kubernetes.io/name: signoz
+      app.kubernetes.io/name: argus-clickhouse
   policyTypes: [Ingress]
   ingress:
     - from:
-        - podSelector: {}
+        {{- range list "signoz" "signoz-otel-collector" "signoz-schema-migrator" "argus-retention" "altinity-clickhouse-operator" }}
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: {{ . }}
+        {{- end }}
+        {{- if .Values.otel.rawClickhouseExport.enabled }}
+        - podSelector:
+            matchLabels:
+              {{- toYaml $collector | nindent 14 }}
+              app.kubernetes.io/instance: {{ $ns }}.argus-gateway
+        {{- end }}
+        {{- if or .Values.llm.enabled .Values.rum.enabled }}
+        {{- range list "argus-aiops-llm" "argus-rum-collector" }}
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: {{ . }}
+        {{- end }}
+        {{- end }}
+      ports:
+        - {port: 8123, protocol: TCP}
+        - {port: 9000, protocol: TCP}
+    # replica <-> replica: Distributed queries + part fetches
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: argus-clickhouse
+      ports:
+        - {port: 9000, protocol: TCP}
+        - {port: 9009, protocol: TCP}
+---
+# Keeper: ClickHouse + operator clients, Raft between keepers.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: argus-keeper
+  namespace: {{ $ns }}
+  labels:
+    {{- include "argus.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: argus-keeper
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: argus-clickhouse
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: altinity-clickhouse-operator
+      ports:
+        - {port: 2181, protocol: TCP}
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: argus-keeper
+      ports:   # Raft: operator default 9444, ClickHouse default 9234
+        - {port: 9234, protocol: TCP}
+        - {port: 9444, protocol: TCP}
+---
+# OTLP from workloads in every namespace -> gateway (and node collector).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: argus-otlp-in-cluster
+  namespace: {{ $ns }}
+  labels:
+    {{- include "argus.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: In
+        values: [opentelemetry-collector]
+      - key: app.kubernetes.io/instance
+        operator: In
+        values: [{{ $ns }}.argus-gateway, {{ $ns }}.argus-node-collector]
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector: {}
+      ports:
+        - {port: 4317, protocol: TCP}
+        - {port: 4318, protocol: TCP}
+{{- if .Values.otel.external.enabled }}
+---
+# OTLP from outside AKS via the internal LB (externalTrafficPolicy Local keeps
+# client IPs). Bearer token still required.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: argus-otlp-external
+  namespace: {{ $ns }}
+  labels:
+    {{- include "argus.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- toYaml $collector | nindent 6 }}
+      app.kubernetes.io/instance: {{ $ns }}.argus-gateway
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        {{- range $np.otlpExternalCidrs }}
+        - ipBlock:
+            cidr: {{ . | quote }}
+        {{- end }}
+      ports:
+        - {port: {{ .Values.otel.external.grpcPort }}, protocol: TCP}
+        - {port: {{ .Values.otel.external.httpPort }}, protocol: TCP}
+{{- end }}
+---
+# Profiles pushed by app SDKs in any namespace.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: argus-pyroscope
+  namespace: {{ $ns }}
+  labels:
+    {{- include "argus.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: pyroscope
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector: {}
+      ports:
+        - {port: 4040, protocol: TCP}
+{{- if eq .Values.sso.mode "okta" }}
+---
+# Ingress controller -> Okta gate (oauth2-proxy) + Keycloak SAML endpoints.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: argus-ingress-controller
+  namespace: {{ $ns }}
+  labels:
+    {{- include "argus.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values: [argus-oauth2-proxy, argus-keycloak]
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        {{- include "argus.np.ingressFrom" . | nindent 8 }}
+      ports:
+        - {port: 4180, protocol: TCP}
+        - {port: 8080, protocol: TCP}
+{{- end }}
+---
+# API server -> OpenTelemetry operator admission webhook (pod mutation for
+# auto-instrumentation in every namespace). Source is the control plane
+# (konnectivity), not a pod CIDR, so any source; the webhook is TLS.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: argus-otel-operator-webhook
+  namespace: {{ $ns }}
+  labels:
+    {{- include "argus.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: opentelemetry-operator
+  policyTypes: [Ingress]
+  ingress:
+    - ports:
+        - {port: 9443, protocol: TCP}
 {{- end }}
