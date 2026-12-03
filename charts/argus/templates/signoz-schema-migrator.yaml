@@ -1,10 +1,14 @@
 {{- /* Job spec is immutable: name carries a hash of image+backoffLimit so an image bump creates a new Job.
      Deliberately NOT a helm hook: with --wait, post-install hooks run after workloads are
      Ready, but signoz-otel-collector can't become Ready until this migration has run. */ -}}
+{{- /* The migrator dials every replica by pod IP from system.clusters (ready, mutation/DDL
+     waits); a static cert can't carry pod-IP SANs, so TLS here encrypts but skips verification. */ -}}
+{{- $dsn := include "argus.chDsn" (list $ "$(CLICKHOUSE_PASSWORD)" "") }}
+{{- if .Values.tls.internal.enabled }}{{ $dsn = printf "%s&skip_verify=true" $dsn }}{{ end }}
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: signoz-schema-migrator-{{ printf "%s-%v-%v" .Values.signoz.otelCollectorImage .Values.signoz.migratorBackoffLimit .Values.tls.internal.enabled | sha256sum | trunc 8 }}
+  name: signoz-schema-migrator-{{ printf "%s-%v-%s" .Values.signoz.otelCollectorImage .Values.signoz.migratorBackoffLimit $dsn | sha256sum | trunc 8 }}
   namespace: {{ .Release.Namespace }}
   labels:
     app.kubernetes.io/name: signoz-schema-migrator
@@ -36,7 +40,7 @@ spec:
           args:
             - "migrate"
             - "ready"
-            - {{ printf "--clickhouse-dsn=%s" (include "argus.chDsn" (list $ "$(CLICKHOUSE_PASSWORD)" "")) | quote }}
+            - {{ printf "--clickhouse-dsn=%s" $dsn | quote }}
             - "--clickhouse-cluster=cluster"
             - "--clickhouse-replication=true"
         - name: bootstrap
@@ -56,7 +60,7 @@ spec:
           args:
             - "migrate"
             - "bootstrap"
-            - {{ printf "--clickhouse-dsn=%s" (include "argus.chDsn" (list $ "$(CLICKHOUSE_PASSWORD)" "")) | quote }}
+            - {{ printf "--clickhouse-dsn=%s" $dsn | quote }}
             - "--clickhouse-cluster=cluster"
             - "--clickhouse-replication=true"
         - name: sync
@@ -77,7 +81,7 @@ spec:
             - "migrate"
             - "sync"
             - "up"
-            - {{ printf "--clickhouse-dsn=%s" (include "argus.chDsn" (list $ "$(CLICKHOUSE_PASSWORD)" "")) | quote }}
+            - {{ printf "--clickhouse-dsn=%s" $dsn | quote }}
             - "--clickhouse-cluster=cluster"
             - "--clickhouse-replication=true"
             - "--timeout=5m"
@@ -100,7 +104,7 @@ spec:
             - "migrate"
             - "async"
             - "up"
-            - {{ printf "--clickhouse-dsn=%s" (include "argus.chDsn" (list $ "$(CLICKHOUSE_PASSWORD)" "")) | quote }}
+            - {{ printf "--clickhouse-dsn=%s" $dsn | quote }}
             - "--clickhouse-cluster=cluster"
             - "--clickhouse-replication=true"
             - "--timeout=5m"
