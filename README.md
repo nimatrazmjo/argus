@@ -52,7 +52,7 @@ It spans the full observability lifecycle: a collection spine (OTel → ClickHou
 - **Dual onboarding** — zero-code auto-instrumentation (Python/Java/Node) plus an eBPF safety net (Grafana Beyla) for everything else.
 - **Operations** — declarative alerting with dedup, ServiceNow paging, and RUM with session replay.
 - **Governance** — tiered retention/downsampling, multi-tenancy with row-level isolation, and agency SSO/RBAC with PIV/CAC claims.
-- **AIOps** — EWMA/seasonal anomaly + forecast monitors, topological alert correlation, and an in-boundary NL-to-SQL + incident-summary copilot.
+- **AIOps** — EWMA/seasonal anomaly + forecast monitors, topological alert correlation, and rule-based NL-to-SQL + templated incident summaries (no LLM call yet).
 - **Air-gapped by design** — in-memory PII/CJIS redaction at ingest, zero SaaS telemetry egress.
 - **Dependency-free demo services** — every microservice is a single-file Python 3.12 stdlib server you can run on its own.
 
@@ -149,7 +149,7 @@ What each technology is used for, and why it was chosen:
 | **Synthetics** | Canary prober (+ Playwright-style probes) | Scheduled blackbox API/transaction checks exposed as Prometheus metrics (F018) |
 | **RUM** | Custom RUM collector + DOM replay player | Frontend session capture with client- and server-side PII masking (F017) |
 | **Identity** | Keycloak-style OIDC IdP + SSO gateway | Agency SSO, PIV/CAC claims, group→role RBAC, multi-tenant header injection (F016) |
-| **AIOps** | EWMA / seasonal decomposition; topological correlation; in-boundary (GovCloud Bedrock) LLM | Anomaly + forecast monitors, root-cause grouping, NL-to-SQL query and incident summaries (F019–F021) |
+| **AIOps** | EWMA / seasonal decomposition; topological correlation; rule-based NL-to-SQL and templated summaries (no LLM call yet) | Anomaly + forecast monitors, root-cause grouping, NL-to-SQL query and incident summaries (F019–F021) |
 | **Runtime** | Python 3.12 stdlib `http.server` | All demo microservices are dependency-free single-file servers — easy to read, run, and air-gap |
 | **Packaging / infra** | Kubernetes, Helm, Helmfile | `helmfile sync` deploys all operators + workloads in one command; `charts/argus` holds all 89 resources |
 | **Tooling** | `kubectl`, `bash`, `jq`, `curl` | Deploy and verification scripts |
@@ -189,7 +189,7 @@ curl -s -X POST localhost:8089/protocol/openid-connect/token \
 ```
 
 ```bash
-# AIOps NL-to-SQL copilot
+# AIOps NL-to-SQL (rule-based)
 PORT=9098 python3 deploy/llm/aiops_llm_service.py
 curl -s -X POST localhost:9098/api/nl-query \
   -H 'X-Argus-Test-Role: admin' -H 'Content-Type: application/json' \
@@ -421,7 +421,7 @@ Every component deployed by `helmfile sync` (phase 2 of `deploy.sh`), grouped by
 | :--- | :--- |
 | **argus-anomaly-detector** | EWMA and seasonal-decomposition (STL) monitors. Detects anomalies and generates forecast alerts without fixed thresholds. |
 | **argus-correlation-engine** | Groups topologically related alerts by service graph proximity. Surfaces a probable root cause instead of a flood of individual firing alerts. |
-| **argus-aiops-llm** | In-boundary NL-to-SQL copilot. Translates plain-language questions into ClickHouse queries and produces executive incident summaries. Backed by AWS GovCloud Bedrock. |
+| **argus-aiops-llm** | In-boundary NL-to-SQL service. Maps plain-language questions to ClickHouse queries with keyword rules and fills incident-summary templates. Despite the name, it makes no model call; a GovCloud Bedrock endpoint is configurable but not used yet. |
 
 #### Ingress
 
@@ -664,7 +664,7 @@ argus/
 │   ├── ebpf/                  # Grafana Beyla DaemonSet, ConfigMap & RBAC
 │   ├── helm/values/           # Operator Helm values (OTel, Altinity, Prometheus)
 │   ├── infra-metrics/         # node-exporter + kube-state-metrics (F009)
-│   ├── llm/                   # NL-query + incident-summary copilot (F021)
+│   ├── llm/                   # Rule-based NL-query + incident summaries (F021)
 │   ├── images.txt             # Pinned upstream image inventory
 │   ├── otel/                  # OTel collector DaemonSet, Gateway & CRDs
 │   ├── paging/                # Paging gateway + ServiceNow mock (F013)
@@ -734,7 +734,7 @@ Images are pulled from upstream registries at their pinned tags. Pinned list: [`
 | F018 | Synthetics (Playwright probes) | 04 | ✅ |
 | F019 | Anomaly & forecast monitors (EWMA/STL) | 05 | ✅ |
 | F020 | Alert correlation & root-cause grouping | 05 | ✅ |
-| F021 | NL query & incident-brief copilot (Bedrock) | 05 | ✅ |
+| F021 | Rule-based NL query & templated incident briefs | 05 | ✅ |
 
 The full dependency matrix and parallel-execution track topology live in [`.harness/PARALLEL_EXECUTION_GRAPH.md`](.harness/PARALLEL_EXECUTION_GRAPH.md).
 
